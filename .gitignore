@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Frontend build
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri build
+src-tauri/target/
+target/
+src-tauri/gen/schemas/
+
+# Packaging artifacts
+*.AppImage
+*.AppImage.sha256
+*.deb
+*.rpm
+AppDir/
+
+# Local caches & test samples
+.cache/
+test-samples/
+*.xp3
+*.rgss*
+*.rpa
+*.exe
+*.dll
+*.bin
+*.brbackup.zip
+
+# Secrets & local configs
+.env
+.env.*
+*.pem
+*.key
+secrets.json
+config.local.toml
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+.directory
+Thumbs.db
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
