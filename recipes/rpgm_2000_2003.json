@@ -1,0 +1,30 @@
+{
+  "id": "rpgm_2000_2003",
+  "name": "RPG Maker 2000 / 2003",
+  "priority": 91,
+  "detect": {
+    "any_files": ["RPG_RT.ldb", "RPG_RT.lmt", "RPG_RT.exe", "RPG_RT.ini"]
+  },
+  "exe_hints": {
+    "prefer_exact": ["RPG_RT.exe"],
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "*config*.exe",
+      "*setup*.exe"
+    ],
+    "penalize_keywords": ["config", "patch"]
+  },
+  "default_runner": "proton",
+  "native_runner": "native_easyrpg",
+  "mtool_incompatible_native": false,
+  "proton_preset": {
+    "recommended_locale": "ja_JP.UTF-8",
+    "env": {},
+    "optional_winetricks": [],
+    "tips": "RPG Maker 2000 / 2003 作品常遇到日文编码与字体缺字，已自动分配日区共享沙盒并挂载开源中日文字体。"
+  },
+  "save_hints": ["Save*.lsd", "./"]
+}

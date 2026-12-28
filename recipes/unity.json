@@ -1,0 +1,32 @@
+{
+  "id": "unity",
+  "name": "Unity",
+  "priority": 88,
+  "detect": {
+    "any_files": ["UnityPlayer.dll", "GameAssembly.dll"],
+    "any_globs": ["*_Data/globalgamemanagers", "*_Data/data.unity3d", "*_Data/app.info"]
+  },
+  "exe_hints": {
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "UnityCrashHandler*.exe",
+      "*setup*.exe",
+      "*config*.exe",
+      "*vc_redist*.exe"
+    ],
+    "penalize_keywords": ["crash", "handler", "config", "updater", "patch"]
+  },
+  "default_runner": "proton",
+  "native_runner": null,
+  "mtool_incompatible_native": false,
+  "proton_preset": {
+    "recommended_locale": "ja_JP.UTF-8",
+    "env": {},
+    "optional_winetricks": ["vcrun2022"],
+    "tips": "Unity 游戏在 GE-Proton 下通常兼容良好；若使用 BepInEx 插件或汉化补丁，可在高级设置中追加 WINEDLLOVERRIDES=winhttp=n,b。"
+  },
+  "save_hints": ["${PREFIX}/drive_c/users/steamuser/AppData/LocalLow/"]
+}

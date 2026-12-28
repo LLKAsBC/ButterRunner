@@ -1,0 +1,33 @@
+{
+  "id": "artemis_bgi_siglus",
+  "name": "Artemis / BGI / Siglus / CatSystem2",
+  "priority": 80,
+  "detect": {
+    "any_files": ["BGI.exe", "SiglusEngine.exe", "BHVC.exe", "startup.xml"],
+    "any_globs": ["*.pfs", "data/*.pfs", "arc*.bin", "Scene.pck", "*.int", "data0*.arc", "root.pfs"]
+  },
+  "exe_hints": {
+    "prefer_exact": ["SiglusEngine.exe", "BGI.exe"],
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "*config*.exe",
+      "*setup*.exe",
+      "*dxwebsetup*.exe",
+      "cs2_debug*.exe"
+    ],
+    "penalize_keywords": ["config", "setup", "patch", "updater", "manual", "debug"]
+  },
+  "default_runner": "proton",
+  "native_runner": null,
+  "mtool_incompatible_native": false,
+  "proton_preset": {
+    "recommended_locale": "ja_JP.UTF-8",
+    "env": {},
+    "optional_winetricks": ["quartz", "lavfilters"],
+    "tips": "日系商业 Galgame 引擎通常依赖日区区域设置与开源中日文字体；若播片黑屏或声音异常，可在高级设置补充解码相关环境变量。"
+  },
+  "save_hints": ["savedata/", "${PREFIX}/drive_c/users/steamuser/Documents/"]
+}

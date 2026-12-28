@@ -1,0 +1,889 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+use crate::paths::AppPaths;
+
+const SCHEMA_SQL: &str = include_str!("schema.sql");
+
+#[derive(Clone)]
+pub struct Database {
+    conn: Arc<Mutex<Connection>>,
+}
+
+pub fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    Direct,
+    System,
+    Custom,
+}
+
+impl Default for ProxyMode {
+    fn default() -> Self {
+        ProxyMode::Direct
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub proxy_mode: ProxyMode,
+    #[serde(default)]
+    pub proxy_url: String,
+    #[serde(default)]
+    pub default_extract_dir: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            proxy_mode: ProxyMode::Direct,
+            proxy_url: String::new(),
+            default_extract_dir: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettingsPatch {
+    pub proxy_mode: Option<ProxyMode>,
+    pub proxy_url: Option<String>,
+    pub default_extract_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledRuntime {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub version: String,
+    pub install_path: String,
+    pub source_url: Option<String>,
+    pub sha256: Option<String>,
+    pub size_bytes: i64,
+    pub is_default: bool,
+    pub installed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrefixRecord {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub locale: String,
+    pub is_shared: bool,
+    pub proton_runtime: Option<String>,
+    pub fonts_linked: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanRootRecord {
+    pub id: i64,
+    pub path: String,
+    pub recursive: bool,
+    pub auto_watch: bool,
+    pub last_scanned_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameFilter {
+    pub search: Option<String>,
+    pub engine_id: Option<String>,
+    pub has_localization: Option<bool>,
+    pub runner_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameSummary {
+    pub id: String,
+    pub title: String,
+    pub root_dir: String,
+    pub exe_path: String,
+    pub pe_arch: String,
+    pub engine_id: String,
+    pub engine_label: String,
+    pub detected_locale: String,
+    pub runner_mode: String,
+    pub prefix_id: Option<String>,
+    pub cover_path: Option<String>,
+    pub has_embedded_mtool: bool,
+    pub embedded_mtool_exe: Option<String>,
+    pub has_trs_data_bin: bool,
+    pub has_manual_trans: bool,
+    pub play_time_seconds: i64,
+    pub last_played_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameRecord {
+    pub id: String,
+    pub title: String,
+    pub sort_title: Option<String>,
+    pub root_dir: String,
+    pub exe_path: String,
+    pub pe_arch: String,
+    pub engine_id: String,
+    pub engine_label: String,
+    pub detected_locale: String,
+    pub runner_mode: String,
+    pub prefix_id: Option<String>,
+    pub runtime_override: Option<String>,
+    pub cover_path: Option<String>,
+    pub has_embedded_mtool: bool,
+    pub embedded_mtool_exe: Option<String>,
+    pub has_trs_data_bin: bool,
+    pub has_manual_trans: bool,
+    pub prefer_mtool_launch: bool,
+    pub env_overrides: BTreeMap<String, String>,
+    pub launch_args: Vec<String>,
+    pub save_dirs: Vec<String>,
+    pub tags: Vec<String>,
+    pub play_time_seconds: i64,
+    pub last_played_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertGameInput {
+    pub title: String,
+    pub root_dir: String,
+    pub exe_path: String,
+    pub pe_arch: String,
+    pub engine_id: String,
+    pub engine_label: String,
+    pub detected_locale: String,
+    pub runner_mode: String,
+    pub prefix_id: Option<String>,
+    pub has_embedded_mtool: bool,
+    pub embedded_mtool_exe: Option<String>,
+    pub has_trs_data_bin: bool,
+    pub has_manual_trans: bool,
+    pub save_dirs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GameConfigPatch {
+    pub title: Option<String>,
+    pub exe_path: Option<String>,
+    pub pe_arch: Option<String>,
+    pub detected_locale: Option<String>,
+    pub prefix_id: Option<String>,
+    pub runtime_override: Option<Option<String>>,
+    pub env_overrides: Option<BTreeMap<String, String>>,
+    pub launch_args: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
+    pub prefer_mtool_launch: Option<bool>,
+}
+
+impl Database {
+    pub fn open(paths: &AppPaths) -> AppResult<Self> {
+        let conn = Connection::open(&paths.db_path)?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.seed_default_prefixes(paths)?;
+        Ok(db)
+    }
+
+    fn lock(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| AppError::Other("数据库连接锁已损坏".into()))
+    }
+
+    fn seed_default_prefixes(&self, paths: &AppPaths) -> AppResult<()> {
+        let conn = self.lock()?;
+        let now = now_unix();
+        let ja_path = paths.shared_prefix_ja().to_string_lossy().to_string();
+        let zh_path = paths.shared_prefix_zh().to_string_lossy().to_string();
+
+        conn.execute(
+            "INSERT OR IGNORE INTO prefixes (id, name, path, locale, is_shared, fonts_linked, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, 0, ?5)",
+            params!["shared-ja", "默认共享沙盒（日区）", ja_path, "ja_JP.UTF-8", now],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO prefixes (id, name, path, locale, is_shared, fonts_linked, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, 0, ?5)",
+            params!["shared-zh", "默认共享沙盒（中区）", zh_path, "zh_CN.UTF-8", now],
+        )?;
+        Ok(())
+    }
+
+    // --- Scan Roots ---
+
+    pub fn upsert_scan_root(&self, path: &str, recursive: bool) -> AppResult<()> {
+        let conn = self.lock()?;
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO scan_roots (path, recursive, auto_watch, last_scanned_at)
+             VALUES (?1, ?2, 0, ?3)
+             ON CONFLICT(path) DO UPDATE SET recursive = excluded.recursive, last_scanned_at = excluded.last_scanned_at",
+            params![path, if recursive { 1 } else { 0 }, now],
+        )?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn list_scan_roots(&self) -> AppResult<Vec<ScanRootRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, path, recursive, auto_watch, last_scanned_at FROM scan_roots ORDER BY last_scanned_at DESC, id DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ScanRootRecord {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    recursive: row.get::<_, i64>(2)? != 0,
+                    auto_watch: row.get::<_, i64>(3)? != 0,
+                    last_scanned_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // --- Runtimes ---
+
+    pub fn list_runtimes(&self) -> AppResult<Vec<InstalledRuntime>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, name, version, install_path, source_url, sha256, size_bytes, is_default, installed_at
+             FROM runtimes ORDER BY kind ASC, is_default DESC, installed_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(InstalledRuntime {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    name: row.get(2)?,
+                    version: row.get(3)?,
+                    install_path: row.get(4)?,
+                    source_url: row.get(5)?,
+                    sha256: row.get(6)?,
+                    size_bytes: row.get(7)?,
+                    is_default: row.get::<_, i64>(8)? != 0,
+                    installed_at: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_runtime_by_id(&self, id: &str) -> AppResult<Option<InstalledRuntime>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, kind, name, version, install_path, source_url, sha256, size_bytes, is_default, installed_at
+             FROM runtimes WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(InstalledRuntime {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    name: row.get(2)?,
+                    version: row.get(3)?,
+                    install_path: row.get(4)?,
+                    source_url: row.get(5)?,
+                    sha256: row.get(6)?,
+                    size_bytes: row.get(7)?,
+                    is_default: row.get::<_, i64>(8)? != 0,
+                    installed_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn get_default_runtime_by_kind(&self, kind: &str) -> AppResult<Option<InstalledRuntime>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, kind, name, version, install_path, source_url, sha256, size_bytes, is_default, installed_at
+             FROM runtimes WHERE kind = ?1 ORDER BY is_default DESC, installed_at DESC LIMIT 1",
+            params![kind],
+            |row| {
+                Ok(InstalledRuntime {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    name: row.get(2)?,
+                    version: row.get(3)?,
+                    install_path: row.get(4)?,
+                    source_url: row.get(5)?,
+                    sha256: row.get(6)?,
+                    size_bytes: row.get(7)?,
+                    is_default: row.get::<_, i64>(8)? != 0,
+                    installed_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn upsert_runtime(&self, rt: &InstalledRuntime) -> AppResult<()> {
+        let conn = self.lock()?;
+        let has_default: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM runtimes WHERE kind = ?1 AND is_default = 1 AND id != ?2",
+            params![rt.kind, rt.id],
+            |r| r.get(0),
+        )?;
+        let is_default = if rt.is_default || has_default == 0 {
+            1
+        } else {
+            0
+        };
+        if is_default == 1 {
+            conn.execute(
+                "UPDATE runtimes SET is_default = 0 WHERE kind = ?1 AND id != ?2",
+                params![rt.kind, rt.id],
+            )?;
+        }
+        conn.execute(
+            "INSERT INTO runtimes (id, kind, name, version, install_path, source_url, sha256, size_bytes, is_default, installed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               version = excluded.version,
+               install_path = excluded.install_path,
+               source_url = excluded.source_url,
+               sha256 = excluded.sha256,
+               size_bytes = excluded.size_bytes,
+               is_default = excluded.is_default,
+               installed_at = excluded.installed_at",
+            params![
+                rt.id,
+                rt.kind,
+                rt.name,
+                rt.version,
+                rt.install_path,
+                rt.source_url,
+                rt.sha256,
+                rt.size_bytes,
+                is_default,
+                rt.installed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_default_runtime(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock()?;
+        let kind: Option<String> = conn
+            .query_row("SELECT kind FROM runtimes WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let kind = kind.ok_or_else(|| AppError::NotFound(format!("运行时不存在: {}", id)))?;
+        conn.execute(
+            "UPDATE runtimes SET is_default = 0 WHERE kind = ?1",
+            params![kind],
+        )?;
+        conn.execute(
+            "UPDATE runtimes SET is_default = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_runtime(&self, id: &str) -> AppResult<Option<InstalledRuntime>> {
+        let existing = self.get_runtime_by_id(id)?;
+        if let Some(ref rt) = existing {
+            let conn = self.lock()?;
+            conn.execute("DELETE FROM runtimes WHERE id = ?1", params![id])?;
+            if rt.is_default {
+                let next_id: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM runtimes WHERE kind = ?1 ORDER BY installed_at DESC LIMIT 1",
+                        params![rt.kind],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(nid) = next_id {
+                    conn.execute(
+                        "UPDATE runtimes SET is_default = 1 WHERE id = ?1",
+                        params![nid],
+                    )?;
+                }
+            }
+        }
+        Ok(existing)
+    }
+
+    // --- Prefixes ---
+
+    pub fn list_prefixes(&self) -> AppResult<Vec<PrefixRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, path, locale, is_shared, proton_runtime, fonts_linked, created_at
+             FROM prefixes ORDER BY is_shared DESC, created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(PrefixRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    path: row.get(2)?,
+                    locale: row.get(3)?,
+                    is_shared: row.get::<_, i64>(4)? != 0,
+                    proton_runtime: row.get(5)?,
+                    fonts_linked: row.get::<_, i64>(6)? != 0,
+                    created_at: row.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_prefix(&self, id: &str) -> AppResult<Option<PrefixRecord>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, name, path, locale, is_shared, proton_runtime, fonts_linked, created_at
+             FROM prefixes WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(PrefixRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    path: row.get(2)?,
+                    locale: row.get(3)?,
+                    is_shared: row.get::<_, i64>(4)? != 0,
+                    proton_runtime: row.get(5)?,
+                    fonts_linked: row.get::<_, i64>(6)? != 0,
+                    created_at: row.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn mark_prefix_fonts_linked(&self, id: &str, linked: bool) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE prefixes SET fonts_linked = ?1 WHERE id = ?2",
+            params![if linked { 1 } else { 0 }, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn reset_all_prefix_fonts_linked(&self) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute("UPDATE prefixes SET fonts_linked = 0", [])?;
+        Ok(())
+    }
+
+    // --- Games ---
+
+    pub fn upsert_game(&self, input: &UpsertGameInput) -> AppResult<(GameRecord, bool)> {
+        let now = now_unix();
+        let existing_id: Option<String> = {
+            let conn = self.lock()?;
+            conn.query_row(
+                "SELECT id FROM games WHERE root_dir = ?1",
+                params![input.root_dir],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+
+        let is_new = existing_id.is_none();
+        let id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let save_dirs_json = serde_json::to_string(&input.save_dirs)?;
+
+        {
+            let conn = self.lock()?;
+            if is_new {
+                conn.execute(
+                    "INSERT INTO games (
+                        id, title, sort_title, root_dir, exe_path, pe_arch,
+                        engine_id, engine_label, detected_locale, runner_mode, prefix_id,
+                        has_embedded_mtool, embedded_mtool_exe, has_trs_data_bin, has_manual_trans,
+                        prefer_mtool_launch, save_dirs_json, created_at, updated_at
+                    ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6,
+                        ?7, ?8, ?9, ?10, ?11,
+                        ?12, ?13, ?14, ?15,
+                        ?16, ?17, ?18, ?18
+                    )",
+                    params![
+                        id,
+                        input.title,
+                        input.title.to_lowercase(),
+                        input.root_dir,
+                        input.exe_path,
+                        input.pe_arch,
+                        input.engine_id,
+                        input.engine_label,
+                        input.detected_locale,
+                        input.runner_mode,
+                        input.prefix_id,
+                        if input.has_embedded_mtool { 1 } else { 0 },
+                        input.embedded_mtool_exe,
+                        if input.has_trs_data_bin { 1 } else { 0 },
+                        if input.has_manual_trans { 1 } else { 0 },
+                        0,
+                        save_dirs_json,
+                        now,
+                    ],
+                )?;
+            } else {
+                // Keep user's custom title/exe/locale/env overrides when re-scanning
+                conn.execute(
+                    "UPDATE games SET
+                        engine_id = ?2,
+                        engine_label = ?3,
+                        has_embedded_mtool = ?4,
+                        embedded_mtool_exe = ?5,
+                        has_trs_data_bin = ?6,
+                        has_manual_trans = ?7,
+                        save_dirs_json = ?8,
+                        updated_at = ?9
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        input.engine_id,
+                        input.engine_label,
+                        if input.has_embedded_mtool { 1 } else { 0 },
+                        input.embedded_mtool_exe,
+                        if input.has_trs_data_bin { 1 } else { 0 },
+                        if input.has_manual_trans { 1 } else { 0 },
+                        save_dirs_json,
+                        now,
+                    ],
+                )?;
+            }
+        }
+
+        let record = self
+            .get_game_by_id(&id)?
+            .ok_or_else(|| AppError::Other("写入游戏记录后无法读取".into()))?;
+        Ok((record, is_new))
+    }
+
+    pub fn list_games(&self, filter: Option<&GameFilter>) -> AppResult<Vec<GameSummary>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, root_dir, exe_path, pe_arch, engine_id, engine_label,
+                    detected_locale, runner_mode, prefix_id, cover_path,
+                    has_embedded_mtool, embedded_mtool_exe, has_trs_data_bin, has_manual_trans,
+                    play_time_seconds, last_played_at, created_at, updated_at
+             FROM games
+             ORDER BY COALESCE(last_played_at, 0) DESC, updated_at DESC, title ASC",
+        )?;
+
+        let all = stmt
+            .query_map([], |row| {
+                Ok(GameSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    root_dir: row.get(2)?,
+                    exe_path: row.get(3)?,
+                    pe_arch: row.get(4)?,
+                    engine_id: row.get(5)?,
+                    engine_label: row.get(6)?,
+                    detected_locale: row.get(7)?,
+                    runner_mode: row.get(8)?,
+                    prefix_id: row.get(9)?,
+                    cover_path: row.get(10)?,
+                    has_embedded_mtool: row.get::<_, i64>(11)? != 0,
+                    embedded_mtool_exe: row.get(12)?,
+                    has_trs_data_bin: row.get::<_, i64>(13)? != 0,
+                    has_manual_trans: row.get::<_, i64>(14)? != 0,
+                    play_time_seconds: row.get(15)?,
+                    last_played_at: row.get(16)?,
+                    created_at: row.get(17)?,
+                    updated_at: row.get(18)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let Some(f) = filter else {
+            return Ok(all);
+        };
+
+        let search = f
+            .search
+            .as_ref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+
+        Ok(all
+            .into_iter()
+            .filter(|g| {
+                if let Some(ref kw) = search {
+                    let hay = format!("{} {} {}", g.title, g.engine_label, g.root_dir).to_lowercase();
+                    if !hay.contains(kw) {
+                        return false;
+                    }
+                }
+                if let Some(ref eid) = f.engine_id {
+                    if !eid.is_empty() && eid != "all" && g.engine_id != *eid {
+                        return false;
+                    }
+                }
+                if let Some(ref mode) = f.runner_mode {
+                    if !mode.is_empty() && mode != "all" && g.runner_mode != *mode {
+                        return false;
+                    }
+                }
+                if let Some(want_loc) = f.has_localization {
+                    let has_loc =
+                        g.has_embedded_mtool || g.has_trs_data_bin || g.has_manual_trans;
+                    if has_loc != want_loc {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect())
+    }
+
+    pub fn get_game_by_id(&self, id: &str) -> AppResult<Option<GameRecord>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, title, sort_title, root_dir, exe_path, pe_arch, engine_id, engine_label,
+                    detected_locale, runner_mode, prefix_id, runtime_override, cover_path,
+                    has_embedded_mtool, embedded_mtool_exe, has_trs_data_bin, has_manual_trans,
+                    prefer_mtool_launch, env_overrides_json, launch_args_json, save_dirs_json, tags_json,
+                    play_time_seconds, last_played_at, created_at, updated_at
+             FROM games WHERE id = ?1",
+            params![id],
+            |row| {
+                let env_str: String = row.get(18)?;
+                let args_str: String = row.get(19)?;
+                let saves_str: String = row.get(20)?;
+                let tags_str: String = row.get(21)?;
+                Ok(GameRecord {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    sort_title: row.get(2)?,
+                    root_dir: row.get(3)?,
+                    exe_path: row.get(4)?,
+                    pe_arch: row.get(5)?,
+                    engine_id: row.get(6)?,
+                    engine_label: row.get(7)?,
+                    detected_locale: row.get(8)?,
+                    runner_mode: row.get(9)?,
+                    prefix_id: row.get(10)?,
+                    runtime_override: row.get(11)?,
+                    cover_path: row.get(12)?,
+                    has_embedded_mtool: row.get::<_, i64>(13)? != 0,
+                    embedded_mtool_exe: row.get(14)?,
+                    has_trs_data_bin: row.get::<_, i64>(15)? != 0,
+                    has_manual_trans: row.get::<_, i64>(16)? != 0,
+                    prefer_mtool_launch: row.get::<_, i64>(17)? != 0,
+                    env_overrides: serde_json::from_str(&env_str).unwrap_or_default(),
+                    launch_args: serde_json::from_str(&args_str).unwrap_or_default(),
+                    save_dirs: serde_json::from_str(&saves_str).unwrap_or_default(),
+                    tags: serde_json::from_str(&tags_str).unwrap_or_default(),
+                    play_time_seconds: row.get(22)?,
+                    last_played_at: row.get(23)?,
+                    created_at: row.get(24)?,
+                    updated_at: row.get(25)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn update_game_config(&self, id: &str, patch: &GameConfigPatch) -> AppResult<GameRecord> {
+        let mut current = self
+            .get_game_by_id(id)?
+            .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", id)))?;
+
+        if let Some(ref title) = patch.title {
+            let trimmed = title.trim();
+            if !trimmed.is_empty() {
+                current.title = trimmed.to_string();
+                current.sort_title = Some(trimmed.to_lowercase());
+            }
+        }
+        if let Some(ref exe) = patch.exe_path {
+            current.exe_path = exe.clone();
+        }
+        if let Some(ref arch) = patch.pe_arch {
+            current.pe_arch = arch.clone();
+        }
+        if let Some(ref loc) = patch.detected_locale {
+            current.detected_locale = loc.clone();
+        }
+        if let Some(ref pfx) = patch.prefix_id {
+            current.prefix_id = Some(pfx.clone());
+        }
+        if let Some(ref rt) = patch.runtime_override {
+            current.runtime_override = rt.clone();
+        }
+        if let Some(ref env) = patch.env_overrides {
+            current.env_overrides = env.clone();
+        }
+        if let Some(ref args) = patch.launch_args {
+            current.launch_args = args.clone();
+        }
+        if let Some(ref tags) = patch.tags {
+            current.tags = tags.clone();
+        }
+        if let Some(prefer) = patch.prefer_mtool_launch {
+            current.prefer_mtool_launch = prefer;
+        }
+
+        let now = now_unix();
+        let env_json = serde_json::to_string(&current.env_overrides)?;
+        let args_json = serde_json::to_string(&current.launch_args)?;
+        let tags_json = serde_json::to_string(&current.tags)?;
+
+        {
+            let conn = self.lock()?;
+            conn.execute(
+                "UPDATE games SET
+                    title = ?2,
+                    sort_title = ?3,
+                    exe_path = ?4,
+                    pe_arch = ?5,
+                    detected_locale = ?6,
+                    prefix_id = ?7,
+                    runtime_override = ?8,
+                    env_overrides_json = ?9,
+                    launch_args_json = ?10,
+                    tags_json = ?11,
+                    prefer_mtool_launch = ?12,
+                    updated_at = ?13
+                 WHERE id = ?1",
+                params![
+                    id,
+                    current.title,
+                    current.sort_title,
+                    current.exe_path,
+                    current.pe_arch,
+                    current.detected_locale,
+                    current.prefix_id,
+                    current.runtime_override,
+                    env_json,
+                    args_json,
+                    tags_json,
+                    if current.prefer_mtool_launch { 1 } else { 0 },
+                    now,
+                ],
+            )?;
+        }
+
+        self.get_game_by_id(id)?
+            .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", id)))
+    }
+
+    pub fn delete_game(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM games WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn record_game_launch(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock()?;
+        let now = now_unix();
+        conn.execute(
+            "UPDATE games SET last_played_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_play_time(&self, id: &str, seconds: i64) -> AppResult<()> {
+        if seconds <= 0 {
+            return Ok(());
+        }
+        let conn = self.lock()?;
+        let now = now_unix();
+        conn.execute(
+            "UPDATE games SET play_time_seconds = play_time_seconds + ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, seconds, now],
+        )?;
+        Ok(())
+    }
+
+    // --- App Settings ---
+
+    pub fn get_app_settings(&self) -> AppResult<AppSettings> {
+        let conn = self.lock()?;
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'general'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match value {
+            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
+            None => Ok(AppSettings::default()),
+        }
+    }
+
+    pub fn update_app_settings(&self, patch: &AppSettingsPatch) -> AppResult<AppSettings> {
+        let mut settings = self.get_app_settings()?;
+        if let Some(ref mode) = patch.proxy_mode {
+            settings.proxy_mode = mode.clone();
+        }
+        if let Some(ref url) = patch.proxy_url {
+            settings.proxy_url = url.trim().to_string();
+        }
+        if let Some(ref dir) = patch.default_extract_dir {
+            settings.default_extract_dir = dir.trim().to_string();
+        }
+        let json = serde_json::to_string(&settings)?;
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at)
+             VALUES ('general', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![json, now],
+        )?;
+        Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn initializes_schema_and_shared_prefixes() {
+        let tmp = TempDir::new().unwrap();
+        let paths = AppPaths::from_base(tmp.path());
+        paths.ensure_dirs().unwrap();
+        let db = Database::open(&paths).unwrap();
+
+        let prefixes = db.list_prefixes().unwrap();
+        assert_eq!(prefixes.len(), 2);
+        assert!(prefixes.iter().any(|p| p.id == "shared-ja" && p.locale == "ja_JP.UTF-8"));
+        assert!(prefixes.iter().any(|p| p.id == "shared-zh" && p.locale == "zh_CN.UTF-8"));
+
+        let settings = db
+            .update_app_settings(&AppSettingsPatch {
+                proxy_mode: Some(ProxyMode::Custom),
+                proxy_url: Some("http://127.0.0.1:7897".into()),
+                default_extract_dir: Some("/tmp/games".into()),
+            })
+            .unwrap();
+        assert_eq!(settings.proxy_url, "http://127.0.0.1:7897");
+    }
+}

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://butterrunner.local/schemas/recipe.schema.json",
+  "title": "ButterRunner Engine Recipe",
+  "type": "object",
+  "required": ["id", "name", "priority", "detect", "exe_hints", "default_runner", "proton_preset"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "priority": { "type": "integer", "minimum": 0 },
+    "detect": {
+      "type": "object",
+      "properties": {
+        "any_files": { "type": "array", "items": { "type": "string" } },
+        "all_files": { "type": "array", "items": { "type": "string" } },
+        "any_globs": { "type": "array", "items": { "type": "string" } },
+        "dir_names": { "type": "array", "items": { "type": "string" } },
+        "exe_contains": { "type": "array", "items": { "type": "string" } },
+        "pe_imports": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "exe_hints": {
+      "type": "object",
+      "properties": {
+        "prefer_exact": { "type": "array", "items": { "type": "string" } },
+        "prefer_globs": { "type": "array", "items": { "type": "string" } },
+        "ignore_globs": { "type": "array", "items": { "type": "string" } },
+        "penalize_keywords": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "default_runner": { "type": "string", "enum": ["proton"] },
+    "native_runner": { "type": ["string", "null"] },
+    "mtool_incompatible_native": { "type": "boolean" },
+    "proton_preset": {
+      "type": "object",
+      "required": ["recommended_locale", "env"],
+      "properties": {
+        "recommended_locale": { "type": "string" },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "optional_winetricks": { "type": "array", "items": { "type": "string" } },
+        "tips": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "save_hints": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": false
+}

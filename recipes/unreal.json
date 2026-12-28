@@ -1,0 +1,31 @@
+{
+  "id": "unreal",
+  "name": "Unreal Engine",
+  "priority": 87,
+  "detect": {
+    "any_globs": ["Engine/Binaries/Win*/*.dll", "*/Binaries/Win64/*-Win64-Shipping.exe", "*/Content/Paks/*.pak"]
+  },
+  "exe_hints": {
+    "prefer_globs": ["*-Win64-Shipping.exe", "*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "UE*PrereqSetup*.exe",
+      "CrashReportClient*.exe",
+      "*setup*.exe",
+      "*vc_redist*.exe"
+    ],
+    "penalize_keywords": ["prereq", "crash", "report", "setup", "updater"]
+  },
+  "default_runner": "proton",
+  "native_runner": null,
+  "mtool_incompatible_native": false,
+  "proton_preset": {
+    "recommended_locale": "en_US.UTF-8",
+    "env": {},
+    "optional_winetricks": ["vcrun2022", "d3dcompiler_47"],
+    "tips": "虚幻引擎游戏首次启动着色器编译可能稍慢；若提示缺少 VC++ 运行库，后续版本可在高级设置一键补装。"
+  },
+  "save_hints": ["${PREFIX}/drive_c/users/steamuser/AppData/Local/"]
+}

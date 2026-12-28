@@ -1,0 +1,32 @@
+{
+  "id": "wolf_rpg",
+  "name": "WOLF RPG Editor",
+  "priority": 86,
+  "detect": {
+    "any_files": ["Data.wolf", "Data/BasicData.wolf", "Data/BasicData/Game.dat", "GuruGuruSMF4.dll"],
+    "any_globs": ["*.wolf", "Data/*.wolf"]
+  },
+  "exe_hints": {
+    "prefer_exact": ["Game.exe", "GamePro.exe"],
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "Config.exe",
+      "Editor*.exe",
+      "*setup*.exe"
+    ],
+    "penalize_keywords": ["config", "editor", "patch", "manual"]
+  },
+  "default_runner": "proton",
+  "native_runner": null,
+  "mtool_incompatible_native": false,
+  "proton_preset": {
+    "recommended_locale": "ja_JP.UTF-8",
+    "env": {},
+    "optional_winetricks": [],
+    "tips": "WOLF RPG Editor 作品强烈依赖正确的日区环境与日文字体，已默认分配日区共享沙盒。"
+  },
+  "save_hints": ["Save/", "./"]
+}

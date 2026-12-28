@@ -1,0 +1,32 @@
+{
+  "id": "tyrano",
+  "name": "TyranoBuilder / TyranoScript",
+  "priority": 85,
+  "detect": {
+    "any_files": ["resources/app.asar", "resources/app/tyrano/tyrano.js", "tyrano/tyrano.js"],
+    "any_globs": ["resources/app/data/scenario/*.ks", "data/scenario/*.ks"]
+  },
+  "exe_hints": {
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "squirrel.exe",
+      "update.exe",
+      "*setup*.exe",
+      "*config*.exe"
+    ],
+    "penalize_keywords": ["update", "squirrel", "helper", "crash"]
+  },
+  "default_runner": "proton",
+  "native_runner": null,
+  "mtool_incompatible_native": false,
+  "proton_preset": {
+    "recommended_locale": "ja_JP.UTF-8",
+    "env": {},
+    "optional_winetricks": [],
+    "tips": "TyranoScript 基于 Electron/Chromium，若出现白屏或 GPU 进程崩溃，可在高级设置追加启动参数 --disable-gpu。"
+  },
+  "save_hints": ["${PREFIX}/drive_c/users/steamuser/AppData/Roaming/"]
+}

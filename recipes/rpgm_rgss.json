@@ -1,0 +1,32 @@
+{
+  "id": "rpgm_rgss",
+  "name": "RPG Maker XP / VX / VXAce",
+  "priority": 92,
+  "detect": {
+    "any_globs": ["*.rgssad", "*.rgss2a", "*.rgss3a", "RGSS*.dll"],
+    "any_files": ["Data/Scripts.rvdata2", "Data/Scripts.rvdata", "Data/Scripts.rxdata"]
+  },
+  "exe_hints": {
+    "prefer_exact": ["Game.exe"],
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "*config*.exe",
+      "*setup*.exe",
+      "*rtp*.exe"
+    ],
+    "penalize_keywords": ["config", "patch", "updater"]
+  },
+  "default_runner": "proton",
+  "native_runner": "native_mkxp_z",
+  "mtool_incompatible_native": true,
+  "proton_preset": {
+    "recommended_locale": "ja_JP.UTF-8",
+    "env": {},
+    "optional_winetricks": [],
+    "tips": "若提示缺少 RGSS 运行库（RTP），请在高级设置中排查或在后续版本通过 winetricks 补充。"
+  },
+  "save_hints": ["Save*.rvdata2", "Save*.rvdata", "Save*.rxdata", "./"]
+}

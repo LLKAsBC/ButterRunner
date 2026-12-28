@@ -1,0 +1,32 @@
+{
+  "id": "renpy",
+  "name": "Ren'Py",
+  "priority": 94,
+  "detect": {
+    "dir_names": ["renpy"],
+    "any_globs": ["game/*.rpa", "game/*.rpyc"]
+  },
+  "exe_hints": {
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "python*.exe",
+      "zsync*.exe",
+      "*config*.exe",
+      "*setup*.exe"
+    ],
+    "penalize_keywords": ["32", "python", "patch", "updater"]
+  },
+  "default_runner": "proton",
+  "native_runner": "native_renpy",
+  "mtool_incompatible_native": true,
+  "proton_preset": {
+    "recommended_locale": "en_US.UTF-8",
+    "env": {},
+    "optional_winetricks": [],
+    "tips": "若游戏自带 Linux .sh 启动脚本，阶段 2 将支持原生直跑；当前通过 GE-Proton 兼容运行。"
+  },
+  "save_hints": ["game/saves/", "${PREFIX}/drive_c/users/steamuser/AppData/Roaming/RenPy/"]
+}

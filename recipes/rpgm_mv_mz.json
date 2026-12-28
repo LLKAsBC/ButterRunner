@@ -1,0 +1,37 @@
+{
+  "id": "rpgm_mv_mz",
+  "name": "RPG Maker MV / MZ",
+  "priority": 95,
+  "detect": {
+    "any_files": [
+      "www/js/rpg_core.js",
+      "js/rmmz_core.js",
+      "www/data/System.json",
+      "data/System.json"
+    ]
+  },
+  "exe_hints": {
+    "prefer_exact": ["Game.exe"],
+    "prefer_globs": ["*.exe"],
+    "ignore_globs": [
+      "unins*.exe",
+      "Tool.exe",
+      "MTool*.exe",
+      "nw.exe",
+      "notification_helper.exe",
+      "*config*.exe",
+      "*setup*.exe"
+    ],
+    "penalize_keywords": ["config", "updater", "patch"]
+  },
+  "default_runner": "proton",
+  "native_runner": "native_nwjs",
+  "mtool_incompatible_native": true,
+  "proton_preset": {
+    "recommended_locale": "ja_JP.UTF-8",
+    "env": {},
+    "optional_winetricks": [],
+    "tips": "无汉化外挂时可期待后续阶段的原生 NW.js 启动（省电秒开）；若检测到内嵌 MTool 或 TrsData.bin，将保持 Proton 启动以保留汉化。"
+  },
+  "save_hints": ["www/save/", "save/"]
+}
