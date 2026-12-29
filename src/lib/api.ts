@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 export interface SerializedError {
   code: string;
   message: string;
+  details?: string;
   missing_runtimes?: string[];
 }
 
@@ -12,6 +13,7 @@ export function parseIpcError(err: unknown): SerializedError {
     return {
       code: e.code ?? "unknown",
       message: String(e.message),
+      details: e.details ? String(e.details) : undefined,
       missing_runtimes: e.missing_runtimes,
     };
   }
@@ -26,6 +28,7 @@ export interface EncodingOption {
 export interface ArchivePreview {
   archive_path: string;
   archive_format: string;
+  engine_used: string;
   detected_encoding: string;
   detected_encoding_label: string;
   applied_encoding: string;
@@ -37,6 +40,10 @@ export interface ArchivePreview {
   entries: string[];
   dangerous_entries: string[];
   encoding_options: EncodingOption[];
+  is_encrypted: boolean;
+  password_needed: boolean;
+  matched_password: string | null;
+  archive_comment: string | null;
 }
 
 export interface ExtractResult {
@@ -44,6 +51,17 @@ export interface ExtractResult {
   files_extracted: number;
   total_bytes: number;
   used_encoding: string;
+  matched_password: string | null;
+  engine_used: string;
+}
+
+export interface ArchivePasswordEntry {
+  id: number;
+  password: string;
+  note: string;
+  hit_count: number;
+  created_at: number;
+  last_used_at: number | null;
 }
 
 export interface ScannedGamePreview {
@@ -348,13 +366,40 @@ export interface AppPaths {
 }
 
 export const api = {
-  previewArchive: (archivePath: string, encodingOverride?: string | null) =>
+  previewArchive: (
+    archivePath: string,
+    encodingOverride?: string | null,
+    password?: string | null,
+    autoTryPasswords = true
+  ) =>
     invoke<ArchivePreview>("preview_archive", {
       archivePath,
       encodingOverride: encodingOverride ?? null,
+      password: password ?? null,
+      autoTryPasswords,
     }),
-  extractArchive: (archivePath: string, destDir: string, encoding: string) =>
-    invoke<ExtractResult>("extract_archive", { archivePath, destDir, encoding }),
+  extractArchive: (
+    archivePath: string,
+    destDir: string,
+    encoding: string,
+    password?: string | null,
+    autoTryPasswords = true,
+    savePasswordOnSuccess = true
+  ) =>
+    invoke<ExtractResult>("extract_archive", {
+      archivePath,
+      destDir,
+      encoding,
+      password: password ?? null,
+      autoTryPasswords,
+      savePasswordOnSuccess,
+    }),
+  listArchivePasswords: () => invoke<ArchivePasswordEntry[]>("list_archive_passwords"),
+  addArchivePassword: (password: string, note: string) =>
+    invoke<ArchivePasswordEntry>("add_archive_password", { password, note }),
+  batchAddArchivePasswords: (rawText: string) =>
+    invoke<number>("batch_add_archive_passwords", { rawText }),
+  deleteArchivePassword: (id: number) => invoke<void>("delete_archive_password", { id }),
   scanDirectory: (rootPath: string, recursive: boolean) =>
     invoke<ScanSummary>("scan_directory", { rootPath, recursive }),
   listGames: (filter?: GameFilter) =>

@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { Save, FolderOpen, CheckCircle2, Globe, Languages, Trash2, Plus } from "lucide-react";
+import { Save, FolderOpen, CheckCircle2, Globe, Languages, Trash2, Plus, KeyRound } from "lucide-react";
 import { api, parseIpcError, AppSettings, AppPaths, ProxyMode, MtoolProfile } from "../lib/api";
+import { PasswordBookPanel } from "../components/PasswordBookPanel";
 
 interface SettingsPageProps {
   onSettingsSaved: (s: AppSettings) => void;
@@ -329,6 +330,18 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
             </button>
           </div>
         </div>
+      </section>
+
+      {/* Archive Password Book */}
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <div className="flex items-center gap-2">
+          <KeyRound className="h-5 w-5 text-butter-400" />
+          <h2 className="text-lg font-semibold text-slate-100">常用解压密码本</h2>
+        </div>
+        <p className="text-xs text-slate-400">
+          仅保存在本机 SQLite 数据库中，绝不写入运行日志。导入加密压缩包时将自动按命中次数顺序尝试。
+        </p>
+        <PasswordBookPanel />
       </section>
 
       {/* XDG Storage Paths */}

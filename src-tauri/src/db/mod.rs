@@ -92,6 +92,16 @@ pub struct PrefixRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchivePasswordEntry {
+    pub id: i64,
+    pub password: String,
+    pub note: String,
+    pub hit_count: i64,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanRootRecord {
     pub id: i64,
     pub path: String,
@@ -253,6 +263,17 @@ impl Database {
                 [],
             )?;
         }
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS archive_passwords (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                password     TEXT NOT NULL UNIQUE,
+                note         TEXT NOT NULL DEFAULT '',
+                hit_count    INTEGER NOT NULL DEFAULT 0,
+                created_at   INTEGER NOT NULL,
+                last_used_at INTEGER
+            )",
+            [],
+        )?;
         Ok(())
     }
 
@@ -1086,6 +1107,112 @@ impl Database {
         Ok(())
     }
 
+    // --- Archive Password Book ---
+
+    pub fn list_archive_passwords(&self) -> AppResult<Vec<ArchivePasswordEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, password, note, hit_count, created_at, last_used_at
+             FROM archive_passwords
+             ORDER BY hit_count DESC, COALESCE(last_used_at, 0) DESC, id DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ArchivePasswordEntry {
+                    id: row.get(0)?,
+                    password: row.get(1)?,
+                    note: row.get(2)?,
+                    hit_count: row.get(3)?,
+                    created_at: row.get(4)?,
+                    last_used_at: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn add_archive_password(&self, password: &str, note: &str) -> AppResult<ArchivePasswordEntry> {
+        let pwd = password.trim();
+        if pwd.is_empty() {
+            return Err(AppError::InvalidInput("密码不能为空".into()));
+        }
+        let clean_note = note.trim();
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO archive_passwords (password, note, hit_count, created_at)
+             VALUES (?1, ?2, 0, ?3)
+             ON CONFLICT(password) DO UPDATE SET
+               note = CASE WHEN excluded.note != '' THEN excluded.note ELSE archive_passwords.note END",
+            params![pwd, clean_note, now],
+        )?;
+        conn.query_row(
+            "SELECT id, password, note, hit_count, created_at, last_used_at
+             FROM archive_passwords WHERE password = ?1",
+            params![pwd],
+            |row| {
+                Ok(ArchivePasswordEntry {
+                    id: row.get(0)?,
+                    password: row.get(1)?,
+                    note: row.get(2)?,
+                    hit_count: row.get(3)?,
+                    created_at: row.get(4)?,
+                    last_used_at: row.get(5)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn batch_add_archive_passwords(&self, raw_text: &str) -> AppResult<usize> {
+        let now = now_unix();
+        let conn = self.lock()?;
+        let mut added = 0usize;
+        for line in raw_text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (pwd, note) = match trimmed.split_once('#') {
+                Some((p, n)) => (p.trim(), n.trim()),
+                None => (trimmed, ""),
+            };
+            if pwd.is_empty() {
+                continue;
+            }
+            let changed = conn.execute(
+                "INSERT INTO archive_passwords (password, note, hit_count, created_at)
+                 VALUES (?1, ?2, 0, ?3)
+                 ON CONFLICT(password) DO NOTHING",
+                params![pwd, note, now],
+            )?;
+            if changed > 0 {
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    pub fn delete_archive_password(&self, id: i64) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM archive_passwords WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn record_password_hit(&self, password: &str) -> AppResult<()> {
+        let pwd = password.trim();
+        if pwd.is_empty() {
+            return Ok(());
+        }
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE archive_passwords SET hit_count = hit_count + 1, last_used_at = ?2 WHERE password = ?1",
+            params![pwd, now],
+        )?;
+        Ok(())
+    }
+
     // --- App Settings ---
 
     pub fn get_app_settings(&self) -> AppResult<AppSettings> {
@@ -1178,5 +1305,20 @@ mod tests {
         assert_eq!(db.list_mtool_profiles().unwrap().len(), 1);
         db.delete_mtool_profile(&prof.id).unwrap();
         assert!(db.list_mtool_profiles().unwrap().is_empty());
+
+        // Test archive_passwords CRUD, batch dedup, and hit sorting
+        db.add_archive_password("pass-a", "备注A").unwrap();
+        let added = db
+            .batch_add_archive_passwords("pass-a # 重复\npass-b # 常用站\n\npass-c\n")
+            .unwrap();
+        assert_eq!(added, 2);
+        db.record_password_hit("pass-c").unwrap();
+        db.record_password_hit("pass-c").unwrap();
+        let pwds = db.list_archive_passwords().unwrap();
+        assert_eq!(pwds.len(), 3);
+        assert_eq!(pwds[0].password, "pass-c");
+        assert_eq!(pwds[0].hit_count, 2);
+        db.delete_archive_password(pwds[0].id).unwrap();
+        assert_eq!(db.list_archive_passwords().unwrap().len(), 2);
     }
 }

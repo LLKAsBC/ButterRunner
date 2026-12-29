@@ -15,8 +15,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::db::{
-    AppSettings, AppSettingsPatch, CreateMtoolProfileInput, Database, GameConfigPatch, GameFilter,
-    GameRecord, GameSummary, InstalledRuntime, MtoolProfile, PrefixRecord,
+    AppSettings, AppSettingsPatch, ArchivePasswordEntry, CreateMtoolProfileInput, Database,
+    GameConfigPatch, GameFilter, GameRecord, GameSummary, InstalledRuntime, MtoolProfile,
+    PrefixRecord,
 };
 use crate::error::{AppError, AppResult};
 use crate::extractor::{
@@ -79,11 +80,32 @@ struct RunnerModeChangeResult {
 
 #[tauri::command]
 async fn preview_archive(
+    state: State<'_, AppState>,
     archive_path: String,
     encoding_override: Option<String>,
+    password: Option<String>,
+    auto_try_passwords: Option<bool>,
 ) -> AppResult<ArchivePreview> {
+    let auto_try = auto_try_passwords.unwrap_or(true);
+    let candidates: Vec<String> = if auto_try {
+        state
+            .db
+            .list_archive_passwords()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.password)
+            .collect()
+    } else {
+        Vec::new()
+    };
     tokio::task::spawn_blocking(move || {
-        do_preview(Path::new(&archive_path), encoding_override.as_deref())
+        do_preview(
+            Path::new(&archive_path),
+            encoding_override.as_deref(),
+            password.as_deref(),
+            &candidates,
+            auto_try,
+        )
     })
     .await
     .map_err(|e| AppError::Other(format!("预览线程异常: {}", e)))?
@@ -91,15 +113,74 @@ async fn preview_archive(
 
 #[tauri::command]
 async fn extract_archive(
+    state: State<'_, AppState>,
     archive_path: String,
     dest_dir: String,
     encoding: String,
+    password: Option<String>,
+    auto_try_passwords: Option<bool>,
+    save_password_on_success: Option<bool>,
 ) -> AppResult<ExtractResult> {
-    tokio::task::spawn_blocking(move || {
-        do_extract(Path::new(&archive_path), Path::new(&dest_dir), &encoding)
+    let auto_try = auto_try_passwords.unwrap_or(true);
+    let save_on_ok = save_password_on_success.unwrap_or(true);
+    let candidates: Vec<String> = if auto_try {
+        state
+            .db
+            .list_archive_passwords()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.password)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let explicit_pwd = password.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        do_extract(
+            Path::new(&archive_path),
+            Path::new(&dest_dir),
+            &encoding,
+            explicit_pwd.as_deref(),
+            &candidates,
+            auto_try,
+        )
     })
     .await
-    .map_err(|e| AppError::Other(format!("解压线程异常: {}", e)))?
+    .map_err(|e| AppError::Other(format!("解压线程异常: {}", e)))??;
+
+    // Record password hit or save newly provided password (never logged).
+    if let Some(ref matched) = res.matched_password {
+        if save_on_ok {
+            let _ = state.db.add_archive_password(matched, "");
+        }
+        let _ = state.db.record_password_hit(matched);
+    }
+
+    Ok(res)
+}
+
+#[tauri::command]
+fn list_archive_passwords(state: State<'_, AppState>) -> AppResult<Vec<ArchivePasswordEntry>> {
+    state.db.list_archive_passwords()
+}
+
+#[tauri::command]
+fn add_archive_password(
+    state: State<'_, AppState>,
+    password: String,
+    note: String,
+) -> AppResult<ArchivePasswordEntry> {
+    state.db.add_archive_password(&password, &note)
+}
+
+#[tauri::command]
+fn batch_add_archive_passwords(state: State<'_, AppState>, raw_text: String) -> AppResult<usize> {
+    state.db.batch_add_archive_passwords(&raw_text)
+}
+
+#[tauri::command]
+fn delete_archive_password(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    state.db.delete_archive_password(id)
 }
 
 #[tauri::command]
@@ -592,6 +673,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             preview_archive,
             extract_archive,
+            list_archive_passwords,
+            add_archive_password,
+            batch_add_archive_passwords,
+            delete_archive_password,
             scan_directory,
             list_games,
             get_game_detail,

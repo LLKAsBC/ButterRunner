@@ -6,6 +6,8 @@ pub struct SerializedError {
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_runtimes: Option<Vec<String>>,
 }
 
@@ -38,6 +40,12 @@ pub enum AppError {
     #[error("缺少必要外部工具: {0}")]
     MissingExternalTool(String),
 
+    #[error("{0}")]
+    PasswordRequired(String),
+
+    #[error("{message}")]
+    Detailed { message: String, details: String },
+
     #[error("{message}")]
     MissingRuntimes {
         message: String,
@@ -66,6 +74,8 @@ impl AppError {
             AppError::InvalidInput(_) => "invalid_input",
             AppError::SecurityViolation(_) => "security_violation",
             AppError::MissingExternalTool(_) => "missing_external_tool",
+            AppError::PasswordRequired(_) => "password_required",
+            AppError::Detailed { .. } => "detailed_error",
             AppError::MissingRuntimes { .. } => "missing_runtimes",
             AppError::ChecksumMismatch(_) => "checksum_mismatch",
             AppError::Conflict(_) => "conflict",
@@ -78,9 +88,14 @@ impl AppError {
             AppError::MissingRuntimes { missing, .. } => Some(missing.clone()),
             _ => None,
         };
+        let details = match self {
+            AppError::Detailed { details, .. } => Some(details.clone()),
+            _ => None,
+        };
         SerializedError {
             code: self.code().to_string(),
             message: self.to_string(),
+            details,
             missing_runtimes,
         }
     }

@@ -108,3 +108,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value_json      TEXT NOT NULL,
     updated_at      INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS archive_passwords (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    password     TEXT NOT NULL UNIQUE,
+    note         TEXT NOT NULL DEFAULT '',
+    hit_count    INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    last_used_at INTEGER
+);

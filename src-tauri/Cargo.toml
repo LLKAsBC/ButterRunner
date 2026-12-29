@@ -23,7 +23,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "2", default-features = false, features = ["deflate", "bzip2", "zstd"] }
+zip = { version = "2", default-features = false, features = ["deflate", "bzip2", "zstd", "aes-crypto"] }
+sevenz-rust2 = { version = "0.30", features = ["aes256", "zstd", "bzip2", "deflate", "lz4", "ppmd", "brotli"] }
 encoding_rs = "0.8"
 chardetng = "0.1"
 globset = "0.4"

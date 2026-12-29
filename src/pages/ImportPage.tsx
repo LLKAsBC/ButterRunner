@@ -1,14 +1,29 @@
 import { useState, useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, FileArchive, ShieldAlert, CheckCircle2, ScanSearch, Loader2 } from "lucide-react";
+import {
+  FolderOpen,
+  FileArchive,
+  CheckCircle2,
+  ScanSearch,
+  Loader2,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Lock,
+  MessageSquareText,
+  X,
+} from "lucide-react";
 import {
   api,
   parseIpcError,
+  SerializedError,
   ArchivePreview,
   ExtractResult,
   ScanSummary,
   formatBytes,
 } from "../lib/api";
+import { ErrorBanner } from "../components/ErrorBanner";
+import { PasswordBookPanel } from "../components/PasswordBookPanel";
 
 interface ImportPageProps {
   defaultExtractDir: string;
@@ -20,17 +35,23 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
   // Archive extraction state
   const [archivePath, setArchivePath] = useState("");
   const [encoding, setEncoding] = useState("auto");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [autoTryPasswords, setAutoTryPasswords] = useState(true);
+  const [savePasswordOnSuccess, setSavePasswordOnSuccess] = useState(true);
+  const [showPwdBookModal, setShowPwdBookModal] = useState(false);
+
   const [preview, setPreview] = useState<ArchivePreview | null>(null);
   const [destDir, setDestDir] = useState(defaultExtractDir);
   const [archiveBusy, setArchiveBusy] = useState(false);
-  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [archiveError, setArchiveError] = useState<SerializedError | null>(null);
   const [extractResult, setExtractResult] = useState<ExtractResult | null>(null);
 
   // Directory scan state
   const [scanPath, setScanPath] = useState("");
   const [recursive, setRecursive] = useState(true);
   const [scanBusy, setScanBusy] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<SerializedError | null>(null);
   const [scanSummary, setScanSummary] = useState<ScanSummary | null>(null);
 
   useEffect(() => {
@@ -39,16 +60,26 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
     }
   }, [defaultExtractDir, destDir]);
 
-  async function loadPreview(path: string, encOverride: string) {
+  async function loadPreview(
+    path: string,
+    encOverride: string,
+    pwdOverride?: string
+  ) {
     setArchiveBusy(true);
     setArchiveError(null);
     setExtractResult(null);
     try {
-      const res = await api.previewArchive(path, encOverride === "auto" ? null : encOverride);
+      const usePwd = pwdOverride !== undefined ? pwdOverride : password;
+      const res = await api.previewArchive(
+        path,
+        encOverride === "auto" ? null : encOverride,
+        usePwd.trim() ? usePwd.trim() : null,
+        autoTryPasswords
+      );
       setPreview(res);
     } catch (e) {
       setPreview(null);
-      setArchiveError(parseIpcError(e).message);
+      setArchiveError(parseIpcError(e));
     } finally {
       setArchiveBusy(false);
     }
@@ -68,7 +99,8 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
     if (typeof selected === "string" && selected) {
       setArchivePath(selected);
       setEncoding("auto");
-      await loadPreview(selected, "auto");
+      setPassword("");
+      await loadPreview(selected, "auto", "");
     }
   }
 
@@ -88,22 +120,28 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
 
   async function handleExtract() {
     if (!archivePath || !destDir) {
-      setArchiveError("请先选择压缩包与解压目标目录。");
+      setArchiveError({ code: "invalid_input", message: "请先选择压缩包与解压目标目录。" });
       return;
     }
     setArchiveBusy(true);
     setArchiveError(null);
     setExtractResult(null);
     try {
-      const res = await api.extractArchive(archivePath, destDir, encoding);
+      const res = await api.extractArchive(
+        archivePath,
+        destDir,
+        encoding,
+        password.trim() ? password.trim() : null,
+        autoTryPasswords,
+        savePasswordOnSuccess
+      );
       setExtractResult(res);
-      // Automatically scan the newly extracted directory so user can immediately see/launch it.
       setScanPath(res.extracted_dir);
       const summary = await api.scanDirectory(res.extracted_dir, true);
       setScanSummary(summary);
       onScanComplete();
     } catch (e) {
-      setArchiveError(parseIpcError(e).message);
+      setArchiveError(parseIpcError(e));
     } finally {
       setArchiveBusy(false);
     }
@@ -118,7 +156,7 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
 
   async function handleScan() {
     if (!scanPath.trim()) {
-      setScanError("请先选择需要扫描的游戏目录。");
+      setScanError({ code: "invalid_input", message: "请先选择需要扫描的游戏目录。" });
       return;
     }
     setScanBusy(true);
@@ -128,7 +166,7 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
       setScanSummary(res);
       onScanComplete();
     } catch (e) {
-      setScanError(parseIpcError(e).message);
+      setScanError(parseIpcError(e));
     } finally {
       setScanBusy(false);
     }
@@ -139,26 +177,35 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
       <div>
         <h1 className="text-2xl font-semibold text-slate-100">导入与扫描</h1>
         <p className="mt-1 text-sm text-slate-400">
-          支持自动探测日文 Shift-JIS / 简中 GBK / UTF-8 编码防乱码解压，以及递归扫描本地游戏目录。
+          内置支持 ZIP / 7z / 7z-zstd（含 .001 分卷）与 RAR / RAR5（调用系统 unrar），并支持常用解压密码本自动尝试。
         </p>
       </div>
 
       {/* Section 1: Anti-garbled Archive Extraction */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-        <div className="flex items-center gap-2.5">
-          <FileArchive className="h-5 w-5 text-butter-400" />
-          <h2 className="text-lg font-semibold text-slate-100">防乱码导入压缩包（ZIP / 7Z / RAR）</h2>
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <FileArchive className="h-5 w-5 text-butter-400" />
+            <h2 className="text-lg font-semibold text-slate-100">
+              防乱码导入压缩包（ZIP / 7Z / 7Z-ZSTD / RAR5）
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowPwdBookModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-butter-400" />
+            <span>管理常用密码本</span>
+          </button>
         </div>
-        <p className="mt-1 text-xs text-slate-400">
-          解压前会先预览包内文件名；若探测结果有误，可一键切换编码刷新预览后再解压。
-        </p>
 
-        <div className="mt-4 flex flex-wrap gap-3">
+        <div className="flex flex-wrap gap-3">
           <input
             type="text"
             value={archivePath}
             onChange={(e) => setArchivePath(e.target.value)}
-            placeholder="选择压缩包路径…"
+            placeholder="选择压缩包或分卷首卷（.001 / .part1）路径…"
             className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-butter-500 focus:outline-none"
           />
           <button
@@ -180,56 +227,150 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
           </button>
         </div>
 
-        {archiveError && (
-          <div className="mt-4 flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{archiveError}</span>
+        {/* Password input row */}
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+          <div className="relative min-w-[220px] flex-1">
+            <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type={showPassword ? "text" : "password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && archivePath) loadPreview(archivePath, encoding);
+              }}
+              placeholder="解压密码（留空则自动尝试常用密码本）"
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-9 text-xs text-slate-100 placeholder-slate-500 focus:border-butter-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+              aria-label={showPassword ? "隐藏密码" : "显示密码"}
+            >
+              {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            </button>
           </div>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={autoTryPasswords}
+              onChange={(e) => setAutoTryPasswords(e.target.checked)}
+              className="h-3.5 w-3.5 rounded"
+            />
+            <span>自动尝试常用密码</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={savePasswordOnSuccess}
+              onChange={(e) => setSavePasswordOnSuccess(e.target.checked)}
+              className="h-3.5 w-3.5 rounded"
+            />
+            <span>成功后记住密码</span>
+          </label>
+        </div>
+
+        {archiveError && (
+          <ErrorBanner error={archiveError} onDismiss={() => setArchiveError(null)} />
         )}
 
         {preview && (
-          <div className="mt-5 space-y-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+          <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-sm text-slate-300">
-                探测编码：
-                <span className="ml-1 font-medium text-butter-300">
-                  {preview.detected_encoding_label}
+              <div className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
+                <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs text-butter-300">
+                  {preview.engine_used}
                 </span>
-                <span className="ml-2 text-xs text-slate-500">
-                  置信度 {Math.round(preview.confidence * 100)}% · 共 {preview.total_entries} 项
+                <span>
+                  探测编码：
+                  <strong className="ml-1 font-medium text-slate-100">
+                    {preview.detected_encoding_label}
+                  </strong>
+                </span>
+                <span className="text-xs text-slate-500">
+                  共 {preview.total_entries} 项
                   {preview.total_uncompressed_bytes > 0
                     ? ` · 约 ${formatBytes(preview.total_uncompressed_bytes)}`
                     : ""}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-slate-400">文件名编码</label>
-                <select
-                  value={encoding}
-                  onChange={(e) => handleChangeEncoding(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-butter-500 focus:outline-none"
-                >
-                  {preview.encoding_options.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {preview.archive_format === "zip" && (
+                <div className="flex items-center gap-2">
+                  <label className="text-xs text-slate-400">文件名编码</label>
+                  <select
+                    value={encoding}
+                    onChange={(e) => handleChangeEncoding(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-butter-500 focus:outline-none"
+                  >
+                    {preview.encoding_options.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
-            {preview.dangerous_entries.length > 0 && (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                检测到不安全路径（已阻止解压）：{preview.dangerous_entries[0]}
+            {/* Archive comment (often contains password hint!) */}
+            {preview.archive_comment && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+                <div className="flex items-start gap-2">
+                  <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    压缩包注释：<span className="font-mono text-sky-100">{preview.archive_comment}</span>
+                  </span>
+                </div>
+                {!preview.archive_comment.includes("\n") &&
+                  preview.archive_comment.length <= 32 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPassword(preview.archive_comment!);
+                        loadPreview(archivePath, encoding, preview.archive_comment!);
+                      }}
+                      className="rounded border border-sky-400/40 bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-medium text-sky-100 hover:bg-sky-500/30"
+                    >
+                      用注释作密码重试
+                    </button>
+                  )}
               </div>
             )}
 
+            {/* Encryption status */}
+            {preview.is_encrypted && preview.password_needed && (
+              <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>检测到该压缩包已加密，请在上方输入正确密码后点击“重新预览”或直接解压。</span>
+              </div>
+            )}
+            {preview.is_encrypted && !preview.password_needed && preview.matched_password && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>已自动验证可用密码，可以直接解压。</span>
+              </div>
+            )}
+
+            {preview.dangerous_entries.length > 0 && (
+              <ErrorBanner
+                error={{
+                  code: "security_violation",
+                  message: `检测到不安全路径（已阻止解压）：${preview.dangerous_entries[0]}`,
+                  details: preview.dangerous_entries.join("\n"),
+                }}
+              />
+            )}
+
             <div className="max-h-56 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-300">
-              {preview.entries.map((entry, idx) => (
-                <div key={idx} className="truncate py-0.5">
-                  {entry}
-                </div>
-              ))}
+              {preview.entries.length === 0 ? (
+                <div className="text-slate-500">暂无可预览的文件条目（如加密文件头，请先输入密码）。</div>
+              ) : (
+                preview.entries.map((entry, idx) => (
+                  <div key={idx} className="truncate py-0.5">
+                    {entry}
+                  </div>
+                ))
+              )}
               {preview.total_entries > preview.entries.length && (
                 <div className="mt-1 text-slate-500">
                   …… 仅预览前 {preview.entries.length} 项（共 {preview.total_entries} 项）
@@ -267,10 +408,10 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
         )}
 
         {extractResult && (
-          <div className="mt-4 flex items-start gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm text-emerald-200">
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm text-emerald-200">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
             <div>
-              解压完成（使用编码 {extractResult.used_encoding}，共 {extractResult.files_extracted} 个文件）：
+              解压完成（{extractResult.engine_used}，共 {extractResult.files_extracted} 个文件）：
               <span className="ml-1 font-mono text-xs">{extractResult.extracted_dir}</span>
             </div>
           </div>
@@ -325,8 +466,8 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
         </label>
 
         {scanError && (
-          <div className="mt-4 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">
-            {scanError}
+          <div className="mt-4">
+            <ErrorBanner error={scanError} onDismiss={() => setScanError(null)} />
           </div>
         )}
 
@@ -376,6 +517,29 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
           </div>
         )}
       </section>
+
+      {/* Password Book Modal */}
+      {showPwdBookModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-5 w-5 text-butter-400" />
+                <h2 className="text-lg font-semibold text-slate-100">常用解压密码本</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPwdBookModal(false)}
+                className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700"
+                aria-label="关闭窗口"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <PasswordBookPanel />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

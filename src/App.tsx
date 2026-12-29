@@ -5,13 +5,12 @@ import {
   FolderPlus,
   DownloadCloud,
   Settings,
-  AlertTriangle,
-  X,
   Loader2,
 } from "lucide-react";
 import {
   api,
   parseIpcError,
+  SerializedError,
   AppSettings,
   GameLogEvent,
   GameStatusEvent,
@@ -24,6 +23,7 @@ import { ImportPage } from "./pages/ImportPage";
 import { RuntimesPage } from "./pages/RuntimesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { GameDetailPage } from "./pages/GameDetailPage";
+import { ErrorBanner } from "./components/ErrorBanner";
 
 type NavKey = "library" | "import" | "runtimes" | "settings";
 
@@ -36,7 +36,7 @@ export default function App() {
   const [progressMap, setProgressMap] = useState<Record<string, RuntimeProgressEvent>>({});
   const [liveLogsMap, setLiveLogsMap] = useState<Record<string, GameLogEvent[]>>({});
   const [lastStatusMap, setLastStatusMap] = useState<Record<string, GameStatusEvent>>({});
-  const [toastError, setToastError] = useState<string | null>(null);
+  const [toastError, setToastError] = useState<SerializedError | null>(null);
 
   // Missing runtimes one-click modal
   const [missingModal, setMissingModal] = useState<{
@@ -52,7 +52,7 @@ export default function App() {
       setGames(list);
       setRunningIds(new Set(running));
     } catch (e) {
-      setToastError(parseIpcError(e).message);
+      setToastError(parseIpcError(e));
     }
   }, []);
 
@@ -116,7 +116,7 @@ export default function App() {
           pendingGameId: gameId,
         });
       } else {
-        setToastError(parsed.message);
+        setToastError(parsed);
       }
     }
   }
@@ -126,7 +126,7 @@ export default function App() {
     try {
       await api.stopGame(gameId);
     } catch (e) {
-      setToastError(parseIpcError(e).message);
+      setToastError(parseIpcError(e));
     }
   }
 
@@ -146,7 +146,7 @@ export default function App() {
       setMissingModal(null);
       await handleLaunchGame(pending);
     } catch (e) {
-      setToastError(parseIpcError(e).message);
+      setToastError(parseIpcError(e));
     } finally {
       setInstallingMissing(false);
     }
@@ -209,19 +209,8 @@ export default function App() {
       {/* Main content */}
       <main className="flex-1 overflow-y-auto px-8 py-7">
         {toastError && (
-          <div className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-sm text-rose-200">
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{toastError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setToastError(null)}
-              className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
-              aria-label="关闭提示"
-            >
-              <X className="h-4 w-4" />
-            </button>
+          <div className="mb-5">
+            <ErrorBanner error={toastError} onDismiss={() => setToastError(null)} />
           </div>
         )}
 
