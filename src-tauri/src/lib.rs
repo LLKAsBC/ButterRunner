@@ -1,3 +1,4 @@
+mod backup;
 mod db;
 mod error;
 mod extractor;
@@ -15,6 +16,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use crate::backup::{
+    discover_game_save_dirs as do_discover_save_dirs,
+    export_game_backup as do_export_game_backup, preview_game_backup as do_preview_game_backup,
+    restore_game_backup as do_restore_game_backup, BackupExportResult, BackupManifest,
+    BackupRestoreResult,
+};
 use crate::db::{
     AppSettings, AppSettingsPatch, ArchivePasswordEntry, CreateMtoolProfileInput, Database,
     GameConfigPatch, GameFilter, GameRecord, GameSummary, GlossaryEntry, InstalledRuntime,
@@ -866,6 +873,58 @@ fn cancel_batch_translate_manual_trans(state: State<'_, AppState>) {
     state.translator.batch_cancel.store(true, Ordering::SeqCst);
 }
 
+// --- Phase 4: Save & Translation Memory Backup/Restore ---
+
+#[tauri::command]
+fn discover_save_dirs(state: State<'_, AppState>, game_id: String) -> AppResult<Vec<String>> {
+    let game = state
+        .db
+        .get_game_by_id(&game_id)?
+        .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", game_id)))?;
+    let recipes = load_recipes(
+        state.builtin_recipes_dir.as_deref(),
+        Some(&state.paths.user_recipes_dir),
+    )?;
+    let recipe = find_recipe_by_id(&recipes, &game.engine_id);
+    let prefix_path = game
+        .prefix_id
+        .as_deref()
+        .and_then(|pid| state.db.get_prefix(pid).ok().flatten())
+        .map(|p| PathBuf::from(p.path));
+    Ok(do_discover_save_dirs(&game, recipe, prefix_path.as_deref()))
+}
+
+#[tauri::command]
+fn export_game_backup(
+    state: State<'_, AppState>,
+    game_id: String,
+    include_history: bool,
+    save_dirs: Vec<String>,
+) -> AppResult<BackupExportResult> {
+    do_export_game_backup(
+        &state.paths,
+        &state.db,
+        &game_id,
+        include_history,
+        &save_dirs,
+        None,
+    )
+}
+
+#[tauri::command]
+fn preview_game_backup(zip_path: String) -> AppResult<BackupManifest> {
+    do_preview_game_backup(Path::new(&zip_path))
+}
+
+#[tauri::command]
+fn restore_game_backup(
+    state: State<'_, AppState>,
+    game_id: String,
+    zip_path: String,
+) -> AppResult<BackupRestoreResult> {
+    do_restore_game_backup(&state.paths, &state.db, &game_id, Path::new(&zip_path))
+}
+
 // --- Phase 3B: Wayland Portal Capture, Dual ROI, Hotkeys, OCR & Quick Area ---
 
 #[tauri::command]
@@ -1087,6 +1146,10 @@ pub fn run() {
             get_capture_preview_frame,
             trigger_capture_translate_dialogue,
             trigger_quick_area_translate,
+            discover_save_dirs,
+            export_game_backup,
+            preview_game_backup,
+            restore_game_backup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ButterRunner");

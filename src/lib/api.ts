@@ -528,7 +528,45 @@ export const api = {
     invoke<TranslateOutput>("trigger_capture_translate_dialogue", { gameId }),
   triggerQuickAreaTranslate: (gameId: string, roi: NormalizedRoi, useVision: boolean) =>
     invoke<TranslateOutput>("trigger_quick_area_translate", { gameId, roi, useVision }),
+  // Phase 4: Save & Translation Memory Backup/Restore
+  discoverSaveDirs: (gameId: string) => invoke<string[]>("discover_save_dirs", { gameId }),
+  exportGameBackup: (gameId: string, includeHistory: boolean, saveDirs: string[]) =>
+    invoke<BackupExportResult>("export_game_backup", { gameId, includeHistory, saveDirs }),
+  previewGameBackup: (zipPath: string) =>
+    invoke<BackupManifest>("preview_game_backup", { zipPath }),
+  restoreGameBackup: (gameId: string, zipPath: string) =>
+    invoke<BackupRestoreResult>("restore_game_backup", { gameId, zipPath }),
 };
+
+export interface BackupSaveEntry {
+  index: number;
+  original_dir: string;
+  file_count: number;
+}
+
+export interface BackupManifest {
+  format_version: number;
+  game_id: string;
+  game_title: string;
+  created_at: number;
+  save_entries: BackupSaveEntry[];
+  glossary_count: number;
+  history_count: number;
+  includes_history: boolean;
+}
+
+export interface BackupExportResult {
+  backup_path: string;
+  size_bytes: number;
+  manifest: BackupManifest;
+}
+
+export interface BackupRestoreResult {
+  rollback_backup_path: string | null;
+  restored_files: number;
+  glossary_merged: number;
+  history_restored: number;
+}
 
 export interface NormalizedRoi {
   x: number;

@@ -10,16 +10,14 @@
 
 ## 当前进度与核心特性
 
-### 已完成（阶段 1 + 阶段 2）
+### 核心特性（v0.1.0 · 阶段 1～4 已完成）
 - **防乱码压缩包导入**：支持 `zip / 7z / 7z-zstd / rar / rar5` 与分卷首卷（`.001`、`.part1`）导入；自动探测 `Shift-JIS (CP932)`、`GBK`、`GB18030`、`UTF-8` 文件名编码，支持解压前预览与手动切换编码，内置常用密码本与报错折叠详情。
 - **自动扫描与引擎识别**：基于开放 JSON 配方库（`recipes/*.json`）与 PE 文件头分析，识别 Kirikiri2/Z、RPG Maker 全系列、Ren'Py、Unity、Unreal、Wolf RPG、Tyrano、Artemis / BGI / Siglus 及通用 Windows 游戏，自动过滤干扰程序。
-- **运行时管家**：按需从官方公开源下载 `umu-launcher`、`GE-Proton`、开源中日文字体（`Noto Sans CJK`）及 `NW.js`、`EasyRPG`、`Ren'Py SDK`（支持代理配置与哈希校验），默认使用共享沙盒（日区 / 中区），也可一键切换独立沙盒与执行 `winetricks`。
-- **轻量原生直跑与 MTool 适配**：无汉化外挂时可切换原生引擎直跑；检测到内置 MTool 或 `TrsData.bin` / `ManualTransFile.json` 时自动保护汉化不误切；支持“游戏目录内置 MTool（自动识别或手动指定）”优先启动，并保留可选的外置伴随工具槽位与翻译文件备份恢复。
+- **运行时管家**：按需从官方公开源下载 `umu-launcher`、`GE-Proton`、开源中日文字体（`Noto Sans CJK`）、轻量原生引擎（`NW.js`、`EasyRPG`、`Ren'Py SDK`）以及翻译/OCR 组件（`llama-server`、`Qwen2.5 GGUF`、`ONNX Runtime`、`NLLB-200`、`RapidOCR`）。
+- **轻量原生直跑与 MTool 适配**：无汉化外挂时可切换原生引擎直跑；检测到内置 MTool 或 `TrsData.bin` / `ManualTransFile.json` 时自动保护汉化不误切；支持“游戏目录内置 MTool（自动识别或手动指定）”优先启动，并保留可选的外置伴随工具槽位与离线翻译文件 AI 批量补翻。
+- **Wayland 原生 AI 屏幕翻译器**：通过 `XDG Desktop Portal ScreenCast + PipeWire` 合规捕获单个游戏窗口（严禁全屏截图工具），默认**快捷键手动触发**省 Token，支持固定双框 ROI 与**临时局部框选快译**（含日语零基础“文档解释”：假名罗马音、五十音序位与解谜线索说明）。内置三路线自由切换：OpenAI 兼容接口（云端 / 本机 AIHub）、托管本地迷你大模型（`llama-server` + GGUF）、纯 CPU 离线 ONNX 极速机翻（`NLLB-200`），配合剧情滑动记忆、可锁定人名词典、剪贴板监听与透明置顶字幕浮窗。
+- **存档与翻译记忆备份恢复**：自动发现游戏存档目录，支持一键导出 `.brbackup.zip`（含存档、人名词典、可选历史记录与 ROI 配置，不含 API Key），恢复前自动留存 `pre-restore` 回滚备份并保护已锁定译名。
 - **自动便携模式（兼容 AppImageDesk）**：见下方说明。
-
-### 规划中（阶段 3 / 阶段 4）
-- **Wayland 原生 AI 屏幕翻译器**：基于 `XDG Desktop Portal ScreenCast + PipeWire` 单窗口捕获（严禁全屏截图工具），默认**快捷键手动触发**省 Token，支持**临时局部框选快译**（含日语零基础“文档解释”：假名罗马音、五十音序位与解谜线索说明），本地免费 ONNX OCR 或视觉模型直读，配合剧情滑动记忆、可锁定人名词典与透明置顶字幕浮窗。
-- **存档与翻译资产备份/恢复**：`.brbackup.zip` 打包与回滚恢复。
 
 ---
 
