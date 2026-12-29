@@ -132,7 +132,7 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
       <div>
         <h1 className="text-2xl font-semibold text-slate-100">设置</h1>
         <p className="mt-1 text-sm text-slate-400">
-          配置组件下载网络代理、默认解压目录、外部汉化工具槽位以及查看本地 XDG 数据存储位置。
+          配置组件下载网络代理、默认解压目录、外部汉化工具槽位以及查看当前便携/数据存储位置。
         </p>
       </div>
 
@@ -344,14 +344,66 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
         <PasswordBookPanel />
       </section>
 
-      {/* XDG Storage Paths */}
+      {/* Storage Paths & Portable Mode */}
       {paths && (
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-          <h2 className="text-lg font-semibold text-slate-100">本地数据目录（XDG 规范）</h2>
-          <div className="mt-4 divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60">
+        <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-slate-100">本地数据目录与便携模式</h2>
+            <span className="rounded-full border border-butter-500/30 bg-butter-500/15 px-3 py-1 text-xs font-medium text-butter-200">
+              {paths.mode_label}
+            </span>
+          </div>
+
+          {paths.portable_root && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-sm">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-400">当前便携根目录</div>
+                <div className="truncate font-mono text-xs text-slate-200">
+                  {paths.portable_root}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openPath(paths.portable_root!).catch(() => {})}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+              >
+                打开根目录
+              </button>
+            </div>
+          )}
+
+          {paths.legacy_xdg_db_detected && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+              <div className="min-w-0 space-y-1">
+                <div className="font-medium text-amber-200">
+                  检测到旧版默认目录存在历史数据（未自动搬动）
+                </div>
+                <div className="truncate font-mono text-amber-200/80">
+                  {paths.legacy_xdg_db_detected}
+                </div>
+                <div className="text-amber-100/80">
+                  如需沿用旧版记录与已下载运行时，可关闭软件后手动将旧目录中的 butter.db、runtimes、prefixes 复制到当前便携目录的 data/ 下。
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const legacyDir = paths.legacy_xdg_db_detected!.replace(/\/butter\.db$/, "");
+                  openPath(legacyDir).catch(() => {});
+                }}
+                className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/30"
+              >
+                打开旧目录
+              </button>
+            </div>
+          )}
+
+          <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60">
             {[
               { label: "配置目录", path: paths.config_dir },
               { label: "数据库与数据目录", path: paths.data_dir },
+              { label: "状态目录", path: paths.state_dir },
+              { label: "WebView 缓存目录", path: paths.webview_dir },
               { label: "运行时目录", path: paths.runtimes_dir },
               { label: "开源字体目录", path: paths.fonts_dir },
               { label: "封面缩略图目录", path: paths.covers_dir },

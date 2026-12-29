@@ -10,16 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "ButterRunner",
-        "width": 1200,
-        "height": 780,
-        "minWidth": 960,
-        "minHeight": 640,
-        "backgroundColor": "#020617"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

@@ -22,6 +22,7 @@ AppDir/
 
 # Local caches & test samples
 .cache/
+.devdata/
 test-samples/
 *.xp3
 *.rgss*

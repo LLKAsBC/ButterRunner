@@ -133,4 +133,25 @@ mod tests {
             Some("/usr/local/share:/usr/share".into())
         );
     }
+
+    #[test]
+    fn preserves_appimagedesk_xdg_portable_vars() {
+        for xdg in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            assert!(
+                !REMOVE_EXACT_VARS.contains(&xdg),
+                "{} must not be stripped",
+                xdg
+            );
+            assert!(
+                !FILTER_PATH_LIST_VARS.contains(&xdg),
+                "{} must not be path-filtered",
+                xdg
+            );
+        }
+    }
 }

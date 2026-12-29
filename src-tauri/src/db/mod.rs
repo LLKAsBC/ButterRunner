@@ -227,6 +227,7 @@ pub struct GameConfigPatch {
     pub launch_args: Option<Vec<String>>,
     pub tags: Option<Vec<String>>,
     pub prefer_mtool_launch: Option<bool>,
+    pub embedded_mtool_exe: Option<Option<String>>,
 }
 
 impl Database {
@@ -1033,6 +1034,19 @@ impl Database {
         if let Some(prefer) = patch.prefer_mtool_launch {
             current.prefer_mtool_launch = prefer;
         }
+        if let Some(ref mtool_opt) = patch.embedded_mtool_exe {
+            match mtool_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(path) => {
+                    current.embedded_mtool_exe = Some(path.to_string());
+                    current.has_embedded_mtool = true;
+                }
+                None => {
+                    current.embedded_mtool_exe = None;
+                    current.has_embedded_mtool = false;
+                    current.prefer_mtool_launch = false;
+                }
+            }
+        }
 
         let now = now_unix();
         let env_json = serde_json::to_string(&current.env_overrides)?;
@@ -1054,7 +1068,9 @@ impl Database {
                     launch_args_json = ?10,
                     tags_json = ?11,
                     prefer_mtool_launch = ?12,
-                    updated_at = ?13
+                    has_embedded_mtool = ?13,
+                    embedded_mtool_exe = ?14,
+                    updated_at = ?15
                  WHERE id = ?1",
                 params![
                     id,
@@ -1069,6 +1085,8 @@ impl Database {
                     args_json,
                     tags_json,
                     if current.prefer_mtool_launch { 1 } else { 0 },
+                    if current.has_embedded_mtool { 1 } else { 0 },
+                    current.embedded_mtool_exe,
                     now,
                 ],
             )?;
@@ -1320,5 +1338,56 @@ mod tests {
         assert_eq!(pwds[0].hit_count, 2);
         db.delete_archive_password(pwds[0].id).unwrap();
         assert_eq!(db.list_archive_passwords().unwrap().len(), 2);
+
+        // Test embedded_mtool_exe set and clear linkage
+        let (game, is_new) = db
+            .upsert_game(&UpsertGameInput {
+                title: "内置工具测试".into(),
+                root_dir: "/tmp/game-mtool".into(),
+                exe_path: "/tmp/game-mtool/Game.exe".into(),
+                pe_arch: "x64".into(),
+                engine_id: "rpgm_mv_mz".into(),
+                engine_label: "RPG Maker MV / MZ".into(),
+                detected_locale: "ja_JP.UTF-8".into(),
+                runner_mode: "proton".into(),
+                prefix_id: Some("shared-ja".into()),
+                has_embedded_mtool: false,
+                embedded_mtool_exe: None,
+                has_trs_data_bin: false,
+                has_manual_trans: false,
+                save_dirs: vec![],
+            })
+            .unwrap();
+        assert!(is_new);
+        assert!(!game.has_embedded_mtool);
+        let updated = db
+            .update_game_config(
+                &game.id,
+                &GameConfigPatch {
+                    embedded_mtool_exe: Some(Some("/tmp/game-mtool/MyTool.exe".into())),
+                    prefer_mtool_launch: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(updated.has_embedded_mtool);
+        assert_eq!(
+            updated.embedded_mtool_exe.as_deref(),
+            Some("/tmp/game-mtool/MyTool.exe")
+        );
+        assert!(updated.prefer_mtool_launch);
+
+        let cleared = db
+            .update_game_config(
+                &game.id,
+                &GameConfigPatch {
+                    embedded_mtool_exe: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!cleared.has_embedded_mtool);
+        assert!(cleared.embedded_mtool_exe.is_none());
+        assert!(!cleared.prefer_mtool_launch);
     }
 }

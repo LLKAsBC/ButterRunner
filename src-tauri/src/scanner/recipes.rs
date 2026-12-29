@@ -94,7 +94,12 @@ pub fn find_builtin_recipes_dir(resource_dir: Option<&Path>) -> Option<PathBuf> 
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            for rel in ["recipes", "../recipes", "../lib/butter-runner/recipes"] {
+            for rel in [
+                "recipes",
+                "../recipes",
+                "../lib/ButterRunner/recipes",
+                "../lib/butter-runner/recipes",
+            ] {
                 let candidate = parent.join(rel);
                 if candidate.is_dir() {
                     return Some(candidate);

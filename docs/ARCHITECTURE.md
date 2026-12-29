@@ -27,23 +27,24 @@
 +----------------------------+  +----------------------------------------+
 |  XDG 用户数据与配方库       |  |  外部开源运行时 & 用户自备工具          |
 |  ~/.local/share/           |  |  - umu-run + GE-Proton (+ SLR 容器)    |
-|    butter-runner/          |  |  - NW.js / EasyRPG / mkxp-z / Ren'Py   |
-|  ~/.config/butter-runner/  |  |  - 开源中日文字体 (Noto Sans CJK 等)    |
-|  ~/.cache/butter-runner/   |  |  - ONNX OCR 模型 (RapidOCR/Manga-OCR)  |
+|    ButterRunner/           |  |  - NW.js / EasyRPG / mkxp-z / Ren'Py   |
+|  ~/.config/ButterRunner/   |  |  - 开源中日文字体 (Noto Sans CJK 等)    |
+|  ~/.cache/ButterRunner/    |  |  - ONNX OCR 模型 (RapidOCR/Manga-OCR)  |
 |  recipes/*.json            |  |  - 用户本地 MTool / LunaTranslator     |
 +----------------------------+  +----------------------------------------+
 ```
 
 ### 架构关键决策
 - **低内存占用**：相比 Electron，Tauri v2 复用系统 WebKitGTK，待机与后台驻留时大幅减少内存消耗，把资源留给游戏和本地 OCR。
-- **GPL 边界清晰**：所有外部运行时（`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py`）均放在 `~/.local/share/butter-runner/runtimes/`，通过标准命令行子进程调度，不与主程序二进制静态链接。
+- **AGPL 边界清晰**：所有外部运行时（`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py`）均放在当前数据目录 `runtimes/`（便携模式下为 `<portable_root>/data/runtimes/`，标准 XDG 下为 `~/.local/share/ButterRunner/runtimes/`），通过标准命令行子进程调度，不与主程序二进制静态链接。
 - **配方数据驱动**：引擎指纹、忽略 exe 规则、默认环境变量与播片修复预设全部外置在 `recipes/*.json`，便于社区提 PR 扩展，无需重编主程序。
 
 ## 2. 推荐项目目录结构
 
 ```text
 ButterRunner/
-├── LICENSE                         # GPL-3.0 协议全文（阶段 1 添加）
+├── LICENSE                         # AGPL-3.0 协议全文
+├── NOTICE                          # 反倒卖、商标与零版权资源声明
 ├── THIRD_PARTY_LICENSES.md         # 依赖与按需下载组件许可清单（阶段 4 完善）
 ├── README.md
 ├── CONTRIBUTING.md                 # 社区配方贡献指南（阶段 4 添加）
@@ -107,25 +108,25 @@ ButterRunner/
 
 ## 3. XDG 运行数据目录规划
 
-遵循 Linux XDG Base Directory 规范，不污染用户主目录，也不向 AppImage 只读挂载点写入数据：
+遵循 **AppImage 自动便携优先**（兼容 AppImageDesk，`<portable_root>/{config,data,cache,state}/`，WebView 缓存位于 `data/webview/`），非 AppImage 发行版回退 Linux XDG Base Directory 规范，不向 AppImage 只读挂载点写入数据：
 
 | 路径 | 用途 | 清理安全性 |
 | :--- | :--- | :--- |
-| `~/.config/butter-runner/config.toml` | 轻量启动配置（如窗口状态、代理覆盖） | 需保留 |
-| `~/.local/share/butter-runner/butter.db` | 主 SQLite 数据库（游戏库、词典、记忆、设置） | 需备份 |
-| `~/.local/share/butter-runner/recipes/` | 用户自定义/覆盖的本地配方（优先于内置 `recipes/`） | 需保留 |
-| `~/.local/share/butter-runner/runtimes/` | 下载的 `umu-launcher`、`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py` | 可重下 |
-| `~/.local/share/butter-runner/fonts/` | 下载的开源中日文字体（挂载/链接进 Prefix） | 可重下 |
-| `~/.local/share/butter-runner/models/ocr/` | 下载的 ONNX OCR 模型文件（阶段 3） | 可重下 |
-| `~/.local/share/butter-runner/prefixes/shared-ja/` | 默认日区共享 WINEPREFIX | 含部分游戏存档，删除前预警 |
-| `~/.local/share/butter-runner/prefixes/shared-zh/` | 默认中区共享 WINEPREFIX | 含部分游戏存档，删除前预警 |
-| `~/.local/share/butter-runner/prefixes/game-<id>/` | 切换为独立沙盒的游戏 Prefix | 含存档，删除前预警 |
-| `~/.local/share/butter-runner/covers/` | 提取的图标与用户自定义封面图 | 需保留 |
-| `~/.local/share/butter-runner/logs/` | 每次启动游戏的运行时日志（按游戏轮转保留最近 N 份） | 可清理 |
-| `~/.cache/butter-runner/downloads/` | 下载临时包与断点文件（完成后原子移动并清理） | 可清理 |
-| `~/.cache/butter-runner/extract-tmp/` | 解压临时校验目录 | 可清理 |
+| `~/.config/ButterRunner/config.toml` | 轻量启动配置（如窗口状态、代理覆盖） | 需保留 |
+| `~/.local/share/ButterRunner/butter.db` | 主 SQLite 数据库（游戏库、词典、记忆、设置） | 需备份 |
+| `~/.local/share/ButterRunner/recipes/` | 用户自定义/覆盖的本地配方（优先于内置 `recipes/`） | 需保留 |
+| `~/.local/share/ButterRunner/runtimes/` | 下载的 `umu-launcher`、`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py` | 可重下 |
+| `~/.local/share/ButterRunner/fonts/` | 下载的开源中日文字体（挂载/链接进 Prefix） | 可重下 |
+| `~/.local/share/ButterRunner/models/ocr/` | 下载的 ONNX OCR 模型文件（阶段 3） | 可重下 |
+| `~/.local/share/ButterRunner/prefixes/shared-ja/` | 默认日区共享 WINEPREFIX | 含部分游戏存档，删除前预警 |
+| `~/.local/share/ButterRunner/prefixes/shared-zh/` | 默认中区共享 WINEPREFIX | 含部分游戏存档，删除前预警 |
+| `~/.local/share/ButterRunner/prefixes/game-<id>/` | 切换为独立沙盒的游戏 Prefix | 含存档，删除前预警 |
+| `~/.local/share/ButterRunner/covers/` | 提取的图标与用户自定义封面图 | 需保留 |
+| `~/.local/share/ButterRunner/logs/` | 每次启动游戏的运行时日志（按游戏轮转保留最近 N 份） | 可清理 |
+| `~/.cache/ButterRunner/downloads/` | 下载临时包与断点文件（完成后原子移动并清理） | 可清理 |
+| `~/.cache/ButterRunner/extract-tmp/` | 解压临时校验目录 | 可清理 |
 
-> **安全边界**：`~/.config/butter-runner/` 与敏感配置文件创建时权限设为 `0700` / `0600`；LLM API Key 优先存入系统 Secret Service（`keyring` crate），仅在桌面无 keyring 服务时回退至受限权限存储并向用户明确提示。
+> **安全边界**：`config/`（或 `~/.config/ButterRunner/`）与敏感配置文件创建时权限设为 `0700` / `0600`；LLM API Key 优先存入系统 Secret Service（`keyring` crate），仅在桌面无 keyring 服务时回退至受限权限存储并向用户明确提示。
 
 ## 4. SQLite 数据库结构（DDL 草案）
 

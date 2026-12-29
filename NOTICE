@@ -1,0 +1,26 @@
+ButterRunner
+Copyright (C) 2026 ButterRunner Contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 of the License (AGPL-3.0).
+
+This software is 100% free and open source. If you paid for this application
+from an unofficial channel, please request a refund and obtain the official
+build from the project repository.
+
+---
+Trademark Notice:
+"Windows", "Steam", "Proton", "RPG Maker", "Unity", "Unreal Engine", "Ren'Py",
+"Kirikiri", "MTool", and other referenced product names are trademarks or
+registered trademarks of their respective owners. ButterRunner is an
+independent open-source project and is not affiliated with, endorsed by, or
+sponsored by any of these trademark holders.
+
+---
+No Proprietary Assets Notice:
+ButterRunner does NOT bundle or distribute any copyrighted game files,
+proprietary Windows DLLs, commercial fonts, official RPG Maker RTP packages,
+or closed-source translation software binaries (such as MTool). All supported
+open-source runtimes, fonts, and OCR models are downloaded on demand by the
+user from their official public sources and invoked as separate processes.

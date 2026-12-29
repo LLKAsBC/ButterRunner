@@ -256,6 +256,7 @@ export interface GameConfigPatch {
   launch_args?: string[];
   tags?: string[];
   prefer_mtool_launch?: boolean;
+  embedded_mtool_exe?: string | null;
 }
 
 export interface RemoteRuntimeInfo {
@@ -346,10 +347,22 @@ export interface AppSettingsPatch {
   default_extract_dir?: string;
 }
 
+export type StorageMode =
+  | "app_image_desk"
+  | "portable_sibling"
+  | "portable_explicit"
+  | "dev_local"
+  | "standard_xdg";
+
 export interface AppPaths {
+  mode: StorageMode;
+  mode_label: string;
+  portable_root: string | null;
   config_dir: string;
   config_file: string;
   data_dir: string;
+  state_dir: string;
+  webview_dir: string;
   db_path: string;
   user_recipes_dir: string;
   runtimes_dir: string;
@@ -363,6 +376,7 @@ export interface AppPaths {
   downloads_dir: string;
   extract_tmp_dir: string;
   launch_configs_dir: string;
+  legacy_xdg_db_detected: string | null;
 }
 
 export const api = {

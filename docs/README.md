@@ -29,9 +29,9 @@
 - **仅限 Linux**：不引入任何 Android / Windows 客户端适配代码或跨平台抽象负担。
 
 ### 2. 法律、开源与安全红线
-- **GPL-3.0 协议**：主程序使用 `GPL-3.0`，仓库根目录在阶段 1 放入正式 `LICENSE` 文件。所有外部引擎（`GE-Proton`、`EasyRPG`、`mkxp-z`、`NW.js` 等）均以独立进程方式调用，避免代码静态缝合引发的许可混淆。
+- **AGPL-3.0 协议**：主程序使用 `AGPL-3.0`，仓库根目录放入正式 `LICENSE` 与 `NOTICE` 文件。所有外部引擎（`GE-Proton`、`EasyRPG`、`mkxp-z`、`NW.js` 等）均以独立进程方式调用，避免代码静态缝合引发的许可混淆。
 - **零版权分发**：严禁将微软专有 DLL、商业字体、RPG Maker 官方 RTP、闭源工具（如 MTool 本体）或任何游戏资产提交进仓库或打进 Release。全部开源组件由客户端按需从官方公开源下载。
-- **禁止云端自动构建**：严禁创建或恢复 `.github/workflows/` 自动化流水线。出包统一使用本地脚本（`scripts/build-appimage.sh` 或本地 `distrobox` 容器），手动上传 GitHub Release。
+- **禁止云端自动构建**：严禁创建或恢复 `.github/workflows/` 自动化流水线。出包统一使用本地脚本（`scripts/build-linux.sh` 或本地 `distrobox` 容器），手动上传 GitHub Release。
 - **密钥保密**：LLM API Key 等凭据严禁硬编码、严禁写入日志或错误信息、严禁提交入库；运行时优先使用系统安全存储（如 Secret Service / keyring）或仅当前用户可读（`0600`）的配置存储。
 
 ### 3. Linux 桌面与 UI 规范

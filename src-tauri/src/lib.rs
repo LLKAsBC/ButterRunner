@@ -651,12 +651,22 @@ fn get_storage_paths(state: State<'_, AppState>) -> AppPaths {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let paths = match AppPaths::resolve_runtime().and_then(|p| {
+        p.ensure_dirs()?;
+        Ok(p)
+    }) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("ButterRunner 初始化存储目录失败: {}", err);
+            return;
+        }
+    };
+    let webview_dir = paths.webview_dir.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let paths = AppPaths::from_xdg().map_err(|e| e.to_string())?;
-            paths.ensure_dirs().map_err(|e| e.to_string())?;
+        .setup(move |app| {
             let db = Database::open(&paths).map_err(|e| e.to_string())?;
             let resource_dir = app.path().resource_dir().ok();
             let builtin_recipes_dir = find_builtin_recipes_dir(resource_dir.as_deref());
@@ -668,6 +678,18 @@ pub fn run() {
                 launcher: GameLauncher::new(),
                 builtin_recipes_dir,
             });
+
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("ButterRunner")
+            .inner_size(1200.0, 780.0)
+            .min_inner_size(960.0, 640.0)
+            .background_color(tauri::window::Color(2, 6, 23, 255))
+            .data_directory(webview_dir)
+            .build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

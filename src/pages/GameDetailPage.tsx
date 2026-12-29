@@ -207,6 +207,36 @@ export function GameDetailPage({
     }
   }
 
+  async function handlePickEmbeddedMtool() {
+    if (!detail) return;
+    setError(null);
+    const selected = await open({
+      multiple: false,
+      defaultPath: detail.game.root_dir,
+      filters: [{ name: "Windows 可执行文件", extensions: ["exe"] }],
+    });
+    if (typeof selected === "string" && selected) {
+      try {
+        const updated = await api.updateGameConfig(gameId, { embedded_mtool_exe: selected });
+        setDetail(updated);
+        showNotice("已指定游戏目录内置 MTool");
+      } catch (e) {
+        setError(parseIpcError(e).message);
+      }
+    }
+  }
+
+  async function handleClearEmbeddedMtool() {
+    setError(null);
+    try {
+      const updated = await api.updateGameConfig(gameId, { embedded_mtool_exe: null });
+      setDetail(updated);
+      showNotice("已清除内置 MTool 指定");
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
   async function handleCopyWinePath(winePath: string) {
     try {
       await navigator.clipboard.writeText(winePath);
@@ -637,59 +667,119 @@ export function GameDetailPage({
           </button>
         </div>
 
-        {/* Form A: Embedded MTool */}
-        {g.has_embedded_mtool && (
-          <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-amber-200">
-                  <span>检测到内置 MTool 汉化工具</span>
-                  {detail.embedded_mtool_arch && (
-                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-xs">
-                      {detail.embedded_mtool_arch}
-                    </span>
-                  )}
-                </div>
+        {/* Form A: Embedded MTool (always shown first) */}
+        <div
+          className={
+            g.has_embedded_mtool
+              ? "space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4"
+              : "space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4"
+          }
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div
+                className={
+                  g.has_embedded_mtool
+                    ? "flex flex-wrap items-center gap-2 text-sm font-medium text-amber-200"
+                    : "text-xs font-medium text-slate-300"
+                }
+              >
+                <span>
+                  {g.has_embedded_mtool
+                    ? "游戏目录内置 MTool（推荐）"
+                    : "游戏目录内置 MTool（推荐，当前未自动检测到）"}
+                </span>
+                {g.has_embedded_mtool && detail.embedded_mtool_arch && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-xs">
+                    {detail.embedded_mtool_arch}
+                  </span>
+                )}
+              </div>
+              {g.has_embedded_mtool ? (
                 <p className="truncate font-mono text-xs text-amber-200/80">
                   {g.embedded_mtool_exe ?? "已检测到 MTool 目录"}
                 </p>
-              </div>
-              <button
-                type="button"
-                disabled={isRunning}
-                onClick={() => handleLaunchWithCompanion(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
-              >
-                <Play className="h-3.5 w-3.5" />
-                <span>带内置 MTool 启动</span>
-              </button>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  未在游戏目录中自动检测到 MTool（很多汉化整合包自带的 MTool 可能改了文件名）。你可以手动指定游戏文件夹里的 MTool 程序。
+                </p>
+              )}
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-amber-100">
-              <input
-                type="checkbox"
-                checked={g.prefer_mtool_launch}
-                onChange={(e) => handleTogglePreferMtool(e.target.checked)}
-                className="h-4 w-4 rounded"
-              />
-              <span>默认点击“启动游戏”时自动带内置 MTool 同沙盒伴随启动</span>
-            </label>
-            {archMismatchEmbedded && (
-              <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 p-2.5 text-xs text-rose-200">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>
-                  架构提醒：游戏主程序为 {g.pe_arch}，内置 MTool 为 {detail.embedded_mtool_arch}，若注入失败请查看运行日志。
-                </span>
-              </div>
-            )}
-          </div>
-        )}
 
-        {/* Form B: External companion tool */}
+            <div className="flex flex-wrap items-center gap-2">
+              {g.has_embedded_mtool ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => handleLaunchWithCompanion(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>带内置 MTool 启动</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={handlePickEmbeddedMtool}
+                    className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"
+                  >
+                    更换内置 MTool
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={handleClearEmbeddedMtool}
+                    className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    清除指定
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={handlePickEmbeddedMtool}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>手动指定目录内 MTool</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {g.has_embedded_mtool && (
+            <>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-amber-100">
+                <input
+                  type="checkbox"
+                  checked={g.prefer_mtool_launch}
+                  onChange={(e) => handleTogglePreferMtool(e.target.checked)}
+                  className="h-4 w-4 rounded"
+                />
+                <span>默认点击“启动游戏”时自动带内置 MTool 同沙盒伴随启动</span>
+              </label>
+              {archMismatchEmbedded && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 p-2.5 text-xs text-rose-200">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    架构提醒：游戏主程序为 {g.pe_arch}，内置 MTool 为 {detail.embedded_mtool_arch}，若注入失败请查看运行日志。
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Form B: External companion tool (optional) */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-          <div className="text-xs font-medium text-slate-300">外置伴随汉化工具（同沙盒启动）</div>
+          <div className="text-xs font-medium text-slate-300">
+            外置公用伴随汉化工具（可选，仅当游戏目录内无内置 MTool 时使用）
+          </div>
           {detail.mtool_profiles.length === 0 ? (
             <p className="mt-1.5 text-xs text-slate-500">
-              尚未添加外部汉化工具。如需搭配自备的 MTool / LunaTranslator 启动，请先到“设置 → 外部汉化工具”登记路径。
+              未配置外置工具。大多数汉化整合包自带内置 MTool，直接使用上方区块即可；若游玩生肉或需要共用外部 MTool / LunaTranslator，可前往“设置 → 外部汉化工具”添加。
             </p>
           ) : (
             <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
