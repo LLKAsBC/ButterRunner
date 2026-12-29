@@ -17,6 +17,7 @@ import {
   GameSummary,
   LaunchOptions,
   RuntimeProgressEvent,
+  formatBytes,
 } from "./lib/api";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ImportPage } from "./pages/ImportPage";
@@ -275,12 +276,52 @@ export default function App() {
               。
             </p>
 
-            {installingMissing && (
-              <div className="mt-4 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-butter-300">
-                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                <span>正在拉取并安装组件，可前往“运行时管家”查看详细进度…</span>
-              </div>
-            )}
+            {installingMissing && (() => {
+              const activeProg = Object.values(progressMap).find(
+                (p) =>
+                  p.phase === "downloading" ||
+                  p.phase === "verifying" ||
+                  p.phase === "extracting"
+              );
+              const pct =
+                activeProg && activeProg.total_bytes > 0
+                  ? Math.min(
+                      100,
+                      Math.round((activeProg.downloaded_bytes / activeProg.total_bytes) * 100)
+                    )
+                  : 0;
+              return (
+                <div className="mt-4 space-y-2 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-butter-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                      <span className="truncate">
+                        {activeProg?.message ?? "正在拉取并安装组件，可前往“运行时管家”查看详细进度…"}
+                      </span>
+                    </div>
+                    {activeProg && (
+                      <span className="shrink-0 text-slate-400">
+                        {activeProg.phase === "downloading"
+                          ? `${pct}% · ${formatBytes(activeProg.speed_bytes_per_sec)}/s`
+                          : activeProg.phase === "verifying"
+                          ? "校验中"
+                          : "解压中"}
+                      </span>
+                    )}
+                  </div>
+                  {activeProg && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-butter-500 transition-all"
+                        style={{
+                          width: `${activeProg.phase === "downloading" ? pct : 100}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
@@ -290,18 +331,16 @@ export default function App() {
                   setSelectedGameId(null);
                   setActiveNav("runtimes");
                 }}
-                disabled={installingMissing}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700"
               >
                 前往运行时管家
               </button>
               <button
                 type="button"
                 onClick={() => setMissingModal(null)}
-                disabled={installingMissing}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800"
               >
-                取消
+                {installingMissing ? "后台继续并关闭" : "取消"}
               </button>
               <button
                 type="button"
@@ -310,7 +349,7 @@ export default function App() {
                 className="inline-flex items-center gap-2 rounded-lg bg-butter-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-butter-400 disabled:opacity-50"
               >
                 {installingMissing && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>一键下载并启动</span>
+                <span>{installingMissing ? "正在下载…" : "一键下载并启动"}</span>
               </button>
             </div>
           </div>

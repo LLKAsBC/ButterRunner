@@ -16,6 +16,7 @@ use crate::extractor::encoding::{
     decode_bytes, detect_filename_encoding, encoding_from_key, ENC_AUTO, ENC_UTF8,
 };
 use crate::extractor::sevenz::{extract_7z, preview_7z};
+use crate::launcher::env_clean::sanitize_std_command;
 
 const MAX_PREVIEW_ENTRIES: usize = 30;
 #[cfg(test)]
@@ -503,7 +504,9 @@ fn run_unrar_vt(archive_path: &Path, pwd: Option<&str>) -> AppResult<UnrarListRe
         Some(p) if !p.is_empty() => format!("-p{}", p),
         _ => "-p-".into(),
     };
-    let out = Command::new("unrar")
+    let mut cmd = Command::new("unrar");
+    sanitize_std_command(&mut cmd);
+    let out = cmd
         .stdin(Stdio::null())
         .args(["vt", &pwd_arg])
         .arg(archive_path)
@@ -981,7 +984,9 @@ fn extract_rar(
     };
     let dest_arg = format!("{}/", staging_dir.display());
 
-    let out = Command::new("unrar")
+    let mut cmd = Command::new("unrar");
+    sanitize_std_command(&mut cmd);
+    let out = cmd
         .stdin(Stdio::null())
         .args(["x", "-y", "-o+", &pwd_arg])
         .arg(archive_path)

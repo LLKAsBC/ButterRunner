@@ -1,4 +1,5 @@
 pub mod diagnose;
+pub mod env_clean;
 pub mod native;
 pub mod prefix;
 pub mod toml_gen;
@@ -19,6 +20,7 @@ use tokio::process::Command;
 use crate::db::{now_unix, Database, GameRecord};
 use crate::error::{AppError, AppResult};
 use crate::launcher::diagnose::diagnose_exit_log;
+use crate::launcher::env_clean::sanitize_tokio_command;
 use crate::launcher::native::{
     build_easyrpg_plan, build_mkxp_z_plan, build_nwjs_plan, build_renpy_plan,
     ensure_native_fontconfig, find_bundled_renpy_sh, NativeLaunchPlan,
@@ -226,6 +228,7 @@ impl GameLauncher {
         log_file.flush()?;
 
         let mut cmd = Command::new(&plan.program);
+        sanitize_tokio_command(&mut cmd);
         cmd.args(&plan.args)
             .current_dir(&plan.cwd)
             .envs(&plan.env)
@@ -446,6 +449,7 @@ impl GameLauncher {
 
             let tool_dir = plan.tool_exe.parent().unwrap_or_else(|| Path::new(&game.root_dir));
             let mut tool_cmd = Command::new(&umu_bin);
+            sanitize_tokio_command(&mut tool_cmd);
             tool_cmd
                 .arg("--config")
                 .arg(&tool_toml_path)
@@ -463,6 +467,7 @@ impl GameLauncher {
 
             let exe_dir = exe_path.parent().unwrap_or_else(|| Path::new(&game.root_dir));
             let mut game_cmd = Command::new(&umu_bin);
+            sanitize_tokio_command(&mut game_cmd);
             game_cmd
                 .arg("--config")
                 .arg(&game_toml_path)
@@ -591,6 +596,7 @@ impl GameLauncher {
 
         let exe_dir = exe_path.parent().unwrap_or_else(|| Path::new(&game.root_dir));
         let mut cmd = Command::new(&umu_bin);
+        sanitize_tokio_command(&mut cmd);
         cmd.arg("--config")
             .arg(&toml_path)
             .current_dir(exe_dir)
@@ -872,6 +878,7 @@ impl GameLauncher {
         env.insert("GAMEID".into(), "0".into());
 
         let mut cmd = Command::new(&umu_bin);
+        sanitize_tokio_command(&mut cmd);
         cmd.arg("winetricks")
             .args(&clean_verbs)
             .envs(&env)
