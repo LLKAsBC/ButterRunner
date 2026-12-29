@@ -178,6 +178,7 @@ impl RuntimeManager {
         }
         results.extend(builtin_llm_model_entries(&installed_map));
         results.extend(builtin_mt_model_entries(&installed_map));
+        results.extend(builtin_ocr_model_entries(&installed_map));
 
         // mkxp-z only distributes Linux binaries via GitHub Actions artifacts (requires login).
         results.push(mkxp_z_manual_entry(&installed_map));
@@ -250,6 +251,10 @@ impl RuntimeManager {
         if info.kind == "mt_model" && info.id == "onnx-mt-nllb-600m-q8" {
             return install_nllb_mt_package(&client, paths, db, &info, &emit).await;
         }
+        // Special case: multi-file RapidOCR Japanese PP-OCRv4 model package.
+        if info.kind == "ocr_model" && info.id == "ocr-rapidocr-japan-v4" {
+            return install_rapidocr_package(&client, paths, db, &info, &emit).await;
+        }
 
         let part_path = paths.downloads_dir.join(format!("{}.part", info.id));
         let final_archive = paths.downloads_dir.join(&info.asset_name);
@@ -309,6 +314,7 @@ impl RuntimeManager {
             "font" => &paths.fonts_dir,
             "llm_model" => &paths.llm_models_dir,
             "mt_model" => &paths.mt_models_dir,
+            "ocr_model" => &paths.ocr_models_dir,
             _ => &paths.runtimes_dir,
         };
         let target_dir = target_parent.join(&info.id);
@@ -420,6 +426,7 @@ impl RuntimeManager {
             "llm_model",
             "onnxruntime",
             "mt_model",
+            "ocr_model",
         ];
         if !valid_kinds.contains(&kind) {
             return Err(AppError::InvalidInput(format!("不支持的运行时类型: {}", kind)));
@@ -490,6 +497,7 @@ impl RuntimeManager {
             "font" => &paths.fonts_dir,
             "llm_model" => &paths.llm_models_dir,
             "mt_model" => &paths.mt_models_dir,
+            "ocr_model" => &paths.ocr_models_dir,
             _ => &paths.runtimes_dir,
         };
         let root_dir = parent.join(&existing.id);
@@ -1374,6 +1382,127 @@ where
             let _ = fs::rename(&backup_dir, &target_dir);
         }
         emit("failed", format!("安装切换失败: {}", e), completed_bytes, completed_bytes, 0);
+        return Err(e.into());
+    }
+    let _ = fs::remove_dir_all(&backup_dir);
+
+    let record = InstalledRuntime {
+        id: info.id.clone(),
+        kind: info.kind.clone(),
+        name: info.name.clone(),
+        version: info.version.clone(),
+        install_path: target_dir.to_string_lossy().to_string(),
+        source_url: Some(info.download_url.clone()),
+        sha256: None,
+        size_bytes: completed_bytes as i64,
+        is_default: true,
+        installed_at: now_unix(),
+    };
+    db.upsert_runtime(&record)?;
+    emit("completed", format!("{} 安装完成", info.name), completed_bytes, completed_bytes, 0);
+    Ok(record)
+}
+
+fn builtin_ocr_model_entries(installed: &HashMap<String, InstalledRuntime>) -> Vec<RemoteRuntimeInfo> {
+    let id = "ocr-rapidocr-japan-v4";
+    let inst = installed.get(id);
+    vec![RemoteRuntimeInfo {
+        id: id.into(),
+        kind: "ocr_model".into(),
+        name: "RapidOCR 日语 PP-OCRv4 (det + rec + dict)".into(),
+        version: "v3.10.0".into(),
+        description: "阶段 3B 本地免费离线日文 OCR 模型包（约 15 MB，纯 CPU 毫秒级识别，0 显存占用，需先安装 ONNX Runtime）。".into(),
+        asset_name: "rapidocr-japan-pp-ocrv4 (3 files)".into(),
+        download_url: "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0".into(),
+        checksum_url: None,
+        checksum_kind: None,
+        expected_digest: None,
+        size_bytes: 15_500_000,
+        published_at: None,
+        installed: inst.is_some(),
+        is_default: inst.is_some_and(|i| i.is_default),
+        upstream_verified: false,
+        manual_only: false,
+        manual_guide_url: None,
+    }]
+}
+
+async fn install_rapidocr_package<F>(
+    client: &Client,
+    paths: &AppPaths,
+    db: &Database,
+    info: &RemoteRuntimeInfo,
+    emit: &F,
+) -> AppResult<InstalledRuntime>
+where
+    F: Fn(&str, String, u64, u64, u64),
+{
+    let base_url = info.download_url.trim_end_matches('/');
+    let files: &[(&str, &str, u64)] = &[
+        ("onnx/PP-OCRv4/det/ch_PP-OCRv4_det_mobile.onnx", "det.onnx", 4_745_517),
+        ("onnx/PP-OCRv4/rec/japan_PP-OCRv4_rec_mobile.onnx", "rec.onnx", 10_500_000),
+        ("paddle/PP-OCRv4/rec/japan_PP-OCRv4_rec_mobile/japan_dict.txt", "dict.txt", 35_000),
+    ];
+    let grand_total: u64 = files.iter().map(|(_, _, sz)| *sz).sum();
+    let target_dir = paths.ocr_models_dir.join(&info.id);
+    let staging_dir = paths.ocr_models_dir.join(format!(".staging-{}", info.id));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)?;
+
+    let mut completed_bytes = 0u64;
+    let start_all = Instant::now();
+    for (remote_rel, local_name, approx_size) in files {
+        let url = format!("{}/{}", base_url, remote_rel);
+        let part_path = staging_dir.join(format!("{}.part", local_name));
+        let final_path = staging_dir.join(local_name);
+        let resp = match client.get(&url).send().await.and_then(|r| r.error_for_status()) {
+            Ok(ok) => ok,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                emit("failed", format!("下载 {} 失败: {}", local_name, e), completed_bytes, grand_total, 0);
+                return Err(e.into());
+            }
+        };
+        let mut f = File::create(&part_path)?;
+        let mut stream = resp.bytes_stream();
+        let mut file_bytes = 0u64;
+        let mut last_emit = Instant::now();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| {
+                let _ = fs::remove_dir_all(&staging_dir);
+                AppError::from(e)
+            })?;
+            f.write_all(&bytes)?;
+            file_bytes = file_bytes.saturating_add(bytes.len() as u64);
+            if last_emit.elapsed() >= Duration::from_millis(100) {
+                let cur = completed_bytes + file_bytes;
+                let speed = (cur as f64 / start_all.elapsed().as_secs_f64().max(0.001)) as u64;
+                emit("downloading", format!("正在下载 {}…", local_name), cur, grand_total.max(cur + approx_size.saturating_sub(file_bytes)), speed);
+                last_emit = Instant::now();
+            }
+        }
+        f.flush()?;
+        if file_bytes == 0 {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(AppError::Other(format!("OCR 文件为空: {}", local_name)));
+        }
+        fs::rename(&part_path, &final_path)?;
+        completed_bytes = completed_bytes.saturating_add(file_bytes);
+    }
+
+    let backup_dir = paths.ocr_models_dir.join(format!(".old-{}", info.id));
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    if target_dir.exists() {
+        fs::rename(&target_dir, &backup_dir)?;
+    }
+    if let Err(e) = fs::rename(&staging_dir, &target_dir) {
+        if backup_dir.exists() {
+            let _ = fs::rename(&backup_dir, &target_dir);
+        }
         return Err(e.into());
     }
     let _ = fs::remove_dir_all(&backup_dir);

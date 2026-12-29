@@ -514,7 +514,50 @@ export const api = {
   batchTranslateManualTrans: (gameId: string) =>
     invoke<number>("batch_translate_manual_trans", { gameId }),
   cancelBatchTranslateManualTrans: () => invoke<void>("cancel_batch_translate_manual_trans"),
+  // Phase 3B: Wayland Portal Capture, Dual ROI, Hotkeys, OCR & Quick Area
+  getGameTranslatorCfg: (gameId: string) =>
+    invoke<GameTranslatorConfig>("get_game_translator_cfg", { gameId }),
+  saveGameTranslatorCfg: (gameId: string, cfg: GameTranslatorConfig) =>
+    invoke<GameTranslatorConfig>("save_game_translator_cfg", { gameId, cfg }),
+  startWindowCapture: (gameId: string) =>
+    invoke<CaptureStatus>("start_window_capture", { gameId }),
+  stopWindowCapture: () => invoke<CaptureStatus>("stop_window_capture"),
+  getCaptureStatus: () => invoke<CaptureStatus>("get_capture_status"),
+  getCapturePreviewFrame: () => invoke<PreviewFrameResponse>("get_capture_preview_frame"),
+  triggerCaptureTranslateDialogue: (gameId: string) =>
+    invoke<TranslateOutput>("trigger_capture_translate_dialogue", { gameId }),
+  triggerQuickAreaTranslate: (gameId: string, roi: NormalizedRoi, useVision: boolean) =>
+    invoke<TranslateOutput>("trigger_quick_area_translate", { gameId, roi, useVision }),
 };
+
+export interface NormalizedRoi {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface GameTranslatorConfig {
+  dialogue_roi: NormalizedRoi | null;
+  speaker_roi: NormalizedRoi | null;
+  prefer_vision_for_quick_area: boolean;
+}
+
+export interface CaptureStatus {
+  active: boolean;
+  game_id: string | null;
+  width: number;
+  height: number;
+  has_frame: boolean;
+  shortcut_registered: boolean;
+  shortcut_note: string | null;
+}
+
+export interface PreviewFrameResponse {
+  data_url: string;
+  width: number;
+  height: number;
+}
 
 export interface TranslatorSettings {
   backend: "openai" | "local_llama" | "local_onnx" | string;
@@ -716,6 +759,8 @@ export function runtimeKindLabel(kind: string): string {
       return "路线 B / 3B · ONNX Runtime 纯 CPU 动态库";
     case "mt_model":
       return "路线 B · 离线 ONNX 极速机翻模型（NLLB-200）";
+    case "ocr_model":
+      return "阶段 3B · 本地免费 OCR 模型包（RapidOCR 日语）";
     default:
       return kind;
   }

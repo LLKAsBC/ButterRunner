@@ -1608,6 +1608,28 @@ impl Database {
         )?;
         Ok(())
     }
+
+    pub fn get_game_translator_cfg_json(&self, game_id: &str) -> AppResult<String> {
+        let conn = self.lock()?;
+        let val: Option<String> = conn
+            .query_row(
+                "SELECT translator_cfg_json FROM games WHERE id = ?1",
+                params![game_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val.unwrap_or_else(|| "{}".into()))
+    }
+
+    pub fn save_game_translator_cfg_json(&self, game_id: &str, json: &str) -> AppResult<()> {
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE games SET translator_cfg_json = ?2, updated_at = ?3 WHERE id = ?1",
+            params![game_id, json, now],
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

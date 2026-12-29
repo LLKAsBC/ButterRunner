@@ -46,7 +46,13 @@ use crate::translator::brain::{
     batch_translate_manual_trans as do_batch_translate_mt, translate_turn as do_translate_turn,
     TranslateOutput, TranslateRequest,
 };
+use crate::translator::capture::{
+    capture_and_translate_dialogue as do_capture_translate_dialogue,
+    capture_and_translate_quick_area as do_capture_translate_quick_area, CaptureStatus,
+    PreviewFrameResponse,
+};
 use crate::translator::clipboard::ClipboardWatchStatus;
+use crate::translator::diff::{GameTranslatorConfig, NormalizedRoi};
 use crate::translator::local_llama::LlamaServerStatus;
 use crate::translator::overlay::{
     close_subtitle_overlay as do_close_overlay, open_subtitle_overlay as do_open_overlay,
@@ -860,6 +866,111 @@ fn cancel_batch_translate_manual_trans(state: State<'_, AppState>) {
     state.translator.batch_cancel.store(true, Ordering::SeqCst);
 }
 
+// --- Phase 3B: Wayland Portal Capture, Dual ROI, Hotkeys, OCR & Quick Area ---
+
+#[tauri::command]
+fn get_game_translator_cfg(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<GameTranslatorConfig> {
+    let raw = state.db.get_game_translator_cfg_json(&game_id)?;
+    Ok(GameTranslatorConfig::from_json_str(&raw))
+}
+
+#[tauri::command]
+fn save_game_translator_cfg(
+    state: State<'_, AppState>,
+    game_id: String,
+    cfg: GameTranslatorConfig,
+) -> AppResult<GameTranslatorConfig> {
+    let clean = cfg.sanitized();
+    let json = serde_json::to_string(&clean)?;
+    state.db.save_game_translator_cfg_json(&game_id, &json)?;
+    Ok(clean)
+}
+
+#[tauri::command]
+async fn start_window_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<CaptureStatus> {
+    state
+        .translator
+        .capture_mgr
+        .start(
+            app,
+            state.paths.clone(),
+            state.db.clone(),
+            state.translator.llama_mgr.clone(),
+            state.translator.onnx_engine.clone(),
+            state.translator.ocr_engine.clone(),
+            game_id,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn stop_window_capture(state: State<'_, AppState>) -> AppResult<CaptureStatus> {
+    state.translator.capture_mgr.stop().await;
+    Ok(state.translator.capture_mgr.status().await)
+}
+
+#[tauri::command]
+async fn get_capture_status(state: State<'_, AppState>) -> AppResult<CaptureStatus> {
+    Ok(state.translator.capture_mgr.status().await)
+}
+
+#[tauri::command]
+fn get_capture_preview_frame(state: State<'_, AppState>) -> AppResult<PreviewFrameResponse> {
+    state.translator.capture_mgr.latest_frame_preview()
+}
+
+#[tauri::command]
+async fn trigger_capture_translate_dialogue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<TranslateOutput> {
+    let out = do_capture_translate_dialogue(
+        &state.translator.capture_mgr,
+        &state.paths,
+        &state.db,
+        &state.translator.llama_mgr,
+        &state.translator.onnx_engine,
+        &state.translator.ocr_engine,
+        &game_id,
+        None,
+    )
+    .await?;
+    let _ = tauri::Emitter::emit(&app, "translator://subtitle", &out);
+    Ok(out)
+}
+
+#[tauri::command]
+async fn trigger_quick_area_translate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    roi: NormalizedRoi,
+    use_vision: bool,
+) -> AppResult<TranslateOutput> {
+    let out = do_capture_translate_quick_area(
+        &state.translator.capture_mgr,
+        &state.paths,
+        &state.db,
+        &state.translator.llama_mgr,
+        &state.translator.onnx_engine,
+        &state.translator.ocr_engine,
+        &game_id,
+        roi,
+        use_vision,
+    )
+    .await?;
+    let _ = tauri::Emitter::emit(&app, "translator://subtitle", &out);
+    Ok(out)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let paths = match AppPaths::resolve_runtime().and_then(|p| {
@@ -968,6 +1079,14 @@ pub fn run() {
             update_overlay_window_options,
             batch_translate_manual_trans,
             cancel_batch_translate_manual_trans,
+            get_game_translator_cfg,
+            save_game_translator_cfg,
+            start_window_capture,
+            stop_window_capture,
+            get_capture_status,
+            get_capture_preview_frame,
+            trigger_capture_translate_dialogue,
+            trigger_quick_area_translate,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ButterRunner");

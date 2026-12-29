@@ -9,6 +9,7 @@ import {
   TranslationHistoryEntry,
   TranslatorSettings,
 } from "../lib/api";
+import { RoiSelectorModal } from "../components/RoiSelectorModal";
 
 interface SubtitleOverlayAppProps {
   gameId: string;
@@ -22,6 +23,7 @@ export function SubtitleOverlayApp({ gameId }: SubtitleOverlayAppProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"test" | "history" | "glossary">("test");
   const [clipActive, setClipActive] = useState(false);
+  const [roiModal, setRoiModal] = useState<"configure" | "quick_area" | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Manual quick-translate test input
@@ -62,9 +64,15 @@ export function SubtitleOverlayApp({ gameId }: SubtitleOverlayAppProps) {
     const p2 = listen<{ message: string }>("translator://error", (ev) => {
       setError(ev.payload.message);
     });
+    const p3 = listen<{ game_id: string }>("translator://open-quick-area", (ev) => {
+      if (ev.payload.game_id === gameId) {
+        setRoiModal("quick_area");
+      }
+    });
     return () => {
       p1.then((fn) => fn());
       p2.then((fn) => fn());
+      p3.then((fn) => fn());
     };
   }, [gameId]);
 
@@ -86,6 +94,21 @@ export function SubtitleOverlayApp({ gameId }: SubtitleOverlayAppProps) {
       }
     } catch (e) {
       setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleTriggerNow() {
+    if (!gameId) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const out = await api.triggerCaptureTranslateDialogue(gameId);
+      setCurrent(out);
+      refreshSideData();
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -194,6 +217,21 @@ export function SubtitleOverlayApp({ gameId }: SubtitleOverlayAppProps) {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleTriggerNow}
+            className="rounded bg-butter-500/25 px-2 py-0.5 text-butter-200 hover:bg-butter-500/35 disabled:opacity-50"
+          >
+            立即翻译
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoiModal("quick_area")}
+            className="rounded bg-emerald-500/20 px-2 py-0.5 text-emerald-200 hover:bg-emerald-500/30"
+          >
+            局部快译
+          </button>
           <button
             type="button"
             onClick={() => patchOverlay({ overlay_bilingual: !bilingual })}
@@ -497,6 +535,15 @@ export function SubtitleOverlayApp({ gameId }: SubtitleOverlayAppProps) {
             </div>
           )}
         </div>
+      )}
+
+      {roiModal && (
+        <RoiSelectorModal
+          gameId={gameId}
+          mode={roiModal}
+          onClose={() => setRoiModal(null)}
+          onQuickTranslated={() => refreshSideData()}
+        />
       )}
     </div>
   );

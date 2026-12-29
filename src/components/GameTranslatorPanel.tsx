@@ -14,9 +14,11 @@ import {
   api,
   parseIpcError,
   BatchTranslateProgress,
+  CaptureStatus,
   GlossaryEntry,
   TranslationHistoryEntry,
 } from "../lib/api";
+import { RoiSelectorModal } from "./RoiSelectorModal";
 
 interface GameTranslatorPanelProps {
   gameId: string;
@@ -30,6 +32,8 @@ export function GameTranslatorPanel({
   onRefreshDetail,
 }: GameTranslatorPanelProps) {
   const [clipActive, setClipActive] = useState(false);
+  const [captureStatus, setCaptureStatus] = useState<CaptureStatus | null>(null);
+  const [roiModal, setRoiModal] = useState<"configure" | "quick_area" | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
   const [history, setHistory] = useState<TranslationHistoryEntry[]>([]);
@@ -41,12 +45,14 @@ export function GameTranslatorPanel({
 
   async function refreshData() {
     try {
-      const [st, g, h] = await Promise.all([
+      const [st, cs, g, h] = await Promise.all([
         api.getClipboardWatchStatus(),
+        api.getCaptureStatus(),
         api.listGlossary(gameId),
         api.listTranslationHistory(gameId, 30),
       ]);
       setClipActive(st.active && st.game_id === gameId);
+      setCaptureStatus(cs);
       setGlossary(g);
       setHistory(h);
     } catch {
@@ -65,8 +71,14 @@ export function GameTranslatorPanel({
         }
       }
     });
+    const p2 = listen<{ game_id: string }>("translator://open-quick-area", (ev) => {
+      if (ev.payload.game_id === gameId) {
+        setRoiModal("quick_area");
+      }
+    });
     return () => {
       p1.then((fn) => fn());
+      p2.then((fn) => fn());
     };
   }, [gameId]);
 
@@ -77,6 +89,37 @@ export function GameTranslatorPanel({
       if (warn) setNotice(warn);
       else setNotice("已打开透明置顶字幕浮窗");
       setTimeout(() => setNotice(null), 2600);
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleToggleCapture() {
+    setError(null);
+    try {
+      const isActive = Boolean(captureStatus?.active && captureStatus.game_id === gameId);
+      if (isActive) {
+        const st = await api.stopWindowCapture();
+        setCaptureStatus(st);
+        setNotice("已断开游戏窗口捕获");
+      } else {
+        const st = await api.startWindowCapture(gameId);
+        setCaptureStatus(st);
+        setNotice(st.shortcut_note ?? "已连接游戏窗口捕获");
+      }
+      setTimeout(() => setNotice(null), 3500);
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleTriggerDialogue() {
+    setError(null);
+    try {
+      await api.triggerCaptureTranslateDialogue(gameId);
+      setNotice("已完成一次台词识别与翻译");
+      setTimeout(() => setNotice(null), 2000);
+      refreshData();
     } catch (e) {
       setError(parseIpcError(e).message);
     }
@@ -162,7 +205,7 @@ export function GameTranslatorPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Sparkles className="h-5 w-5 text-butter-400" />
-          <h2 className="text-base font-semibold text-slate-100">AI 实时翻译与人名词典（阶段 3A）</h2>
+          <h2 className="text-base font-semibold text-slate-100">AI 实时翻译与人名词典</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -212,8 +255,48 @@ export function GameTranslatorPanel({
         </div>
       )}
 
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+        <button
+          type="button"
+          onClick={handleToggleCapture}
+          className={`rounded-lg border px-3 py-1.5 font-medium ${
+            captureStatus?.active && captureStatus.game_id === gameId
+              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+              : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+          }`}
+        >
+          {captureStatus?.active && captureStatus.game_id === gameId
+            ? "断开窗口捕获"
+            : "授权捕获游戏窗口"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setRoiModal("configure")}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
+        >
+          配置识别区域
+        </button>
+        <button
+          type="button"
+          onClick={handleTriggerDialogue}
+          className="rounded-lg border border-butter-500/40 bg-butter-500/15 px-3 py-1.5 font-medium text-butter-200 hover:bg-butter-500/25"
+        >
+          立即翻译（快捷键）
+        </button>
+        <button
+          type="button"
+          onClick={() => setRoiModal("quick_area")}
+          className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-medium text-amber-200 hover:bg-amber-500/25"
+        >
+          局部快译（解谜注释）
+        </button>
+        {captureStatus?.shortcut_note && (
+          <span className="text-[11px] text-slate-500">{captureStatus.shortcut_note}</span>
+        )}
+      </div>
+
       <p className="text-xs text-slate-400">
-        在“设置 → AI 翻译引擎”可自由切换 OpenAI 兼容接口（云端 / 本机 AIHub）、托管本地迷你大模型（llama-server + GGUF）或纯 CPU 离线 ONNX 极速机翻（NLLB-200）。
+        在“设置 → AI 翻译引擎”可自由切换 OpenAI 兼容接口（云端 / 本机 AIHub）、托管本地迷你大模型（llama-server + GGUF）或纯 CPU 离线 ONNX 极速机翻（NLLB-200）。屏幕捕获仅通过 Wayland XDG Desktop Portal ScreenCast 授权单个窗口。
       </p>
 
       {/* ManualTransFile batch AI translate */}
@@ -368,6 +451,22 @@ export function GameTranslatorPanel({
             </div>
           </div>
         </div>
+      )}
+
+      {roiModal && (
+        <RoiSelectorModal
+          gameId={gameId}
+          mode={roiModal}
+          onClose={() => setRoiModal(null)}
+          onSaved={() => {
+            setNotice("已保存固定识别区域（归一化比例）");
+            setTimeout(() => setNotice(null), 2200);
+          }}
+          onQuickTranslated={() => {
+            setNotice("已完成局部快译（未混入剧情记忆）");
+            setTimeout(() => setNotice(null), 2200);
+          }}
+        />
       )}
     </section>
   );

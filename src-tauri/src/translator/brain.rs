@@ -759,6 +759,119 @@ pub async fn batch_translate_manual_trans(
     Ok(completed)
 }
 
+/// Send a cropped image directly to an OpenAI-compatible vision model for high-accuracy
+/// recognition + translation + beginner kana/puzzle document explanation (`notes`).
+pub async fn translate_image_crop(
+    paths: &AppPaths,
+    db: &Database,
+    game_id: &str,
+    png_bytes: &[u8],
+    request_notes: bool,
+) -> AppResult<TranslateOutput> {
+    let started = Instant::now();
+    let tcfg = db.get_translator_settings()?;
+    if tcfg.backend != "openai" {
+        return Err(AppError::InvalidInput(
+            "图片直传识图仅支持“路线 C · OpenAI 兼容视觉大模型”。请先在设置页切换并填写支持视觉输入的模型，或取消勾选“直接交给视觉模型识图”改用本地 RapidOCR。".into(),
+        ));
+    }
+    let base_url = tcfg.openai_base_url.trim();
+    if base_url.is_empty() {
+        return Err(AppError::InvalidInput("请先在设置中填写 OpenAI 兼容接口 Base URL".into()));
+    }
+    let app_settings = db.get_app_settings()?;
+    let api_key = load_api_key(paths).map(|(k, _)| k);
+    let client = build_translation_http_client(&app_settings, base_url, tcfg.openai_timeout_ms)?;
+
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png_bytes);
+    let data_url = format!("data:image/png;base64,{}", b64);
+
+    let glossary = db.list_glossary(game_id)?;
+    let glossary_lines = glossary
+        .iter()
+        .take(25)
+        .map(|g| format!("- {} => {}", g.source_term, g.target_term))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let notes_hint = if request_notes {
+        "若图片中出现单独的假名（如 あ/い/う、ア/イ/ウ）、特殊符号或谜题提示，必须在 notes 中逐一列出罗马音读法、五十音行位及可能对应的字母/顺序密码线索；无特殊线索时填 null。"
+    } else {
+        "notes 可填 null。"
+    };
+
+    let sys = format!(
+        "你是精通日系游戏视觉文字识别与本地化的专家。请先识别图片中的原文，再翻译为简体中文。{notes_hint}\n\
+严格遵循已有译名表：\n{glossary_lines}\n\
+仅返回合法 JSON：{{\"source_text\": \"识别出的原文\", \"speaker_dst\": null, \"translation\": \"简体中文译文\", \"notes\": \"文档解释或null\", \"new_terms\": []}}"
+    );
+
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let body = json!({
+        "model": tcfg.openai_model.trim(),
+        "temperature": 0.2,
+        "messages": [
+            { "role": "system", "content": sys },
+            {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "请识别并翻译这张局部截图中的日文/英文内容，并按 JSON 格式返回。" },
+                    { "type": "image_url", "image_url": { "url": data_url } }
+                ]
+            }
+        ]
+    });
+
+    let mut req = client.post(&endpoint).json(&body);
+    if let Some(key) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| AppError::Other(redact_secret(&format!("视觉识别请求失败: {}", e), api_key.as_deref())))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| AppError::Other(redact_secret(&format!("读取视觉响应失败: {}", e), api_key.as_deref())))?;
+    if !status.is_success() {
+        let snippet: String = text.chars().take(240).collect();
+        return Err(AppError::Other(redact_secret(
+            &format!("视觉接口返回错误 HTTP {}: {}", status.as_u16(), snippet),
+            api_key.as_deref(),
+        )));
+    }
+
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| AppError::Other(format!("视觉接口返回非合法 JSON: {}", e)))?;
+    let content = val
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::Other("视觉接口返回缺少 content".into()))?;
+
+    let parsed = parse_llm_translation_response(content);
+    let source_text = strip_code_fences(content)
+        .find('{')
+        .and_then(|s| serde_json::from_str::<Value>(&strip_code_fences(content)[s..]).ok())
+        .and_then(|v| v.get("source_text").and_then(Value::as_str).map(ToOwned::to_owned))
+        .unwrap_or_else(|| "（视觉直读局部截图）".into());
+    let final_notes = parsed.notes.or_else(|| analyze_kana_puzzle_notes(&source_text));
+
+    Ok(TranslateOutput {
+        speaker_src: None,
+        speaker_dst: parsed.speaker_dst,
+        source_text,
+        translated_text: parsed.translation,
+        notes: final_notes,
+        new_terms_added: 0,
+        backend_used: "openai_vision".into(),
+        latency_ms: started.elapsed().as_millis() as u64,
+        history_id: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

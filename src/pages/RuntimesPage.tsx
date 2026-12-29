@@ -39,6 +39,7 @@ const KIND_ORDER = [
   "llm_model",
   "onnxruntime",
   "mt_model",
+  "ocr_model",
 ];
 
 export function RuntimesPage({ progressMap, onRuntimesChanged }: RuntimesPageProps) {
@@ -382,6 +383,7 @@ export function RuntimesPage({ progressMap, onRuntimesChanged }: RuntimesPagePro
             <option value="llm_model">本地 GGUF 模型</option>
             <option value="onnxruntime">ONNX Runtime</option>
             <option value="mt_model">离线 ONNX 翻译模型</option>
+            <option value="ocr_model">本地 OCR 模型包</option>
             <option value="proton">GE-Proton</option>
             <option value="umu">umu-launcher</option>
           </select>
