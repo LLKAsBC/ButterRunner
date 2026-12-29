@@ -78,9 +78,11 @@ fn default_runner() -> String {
 /// Resolve the built-in `recipes/` directory during dev, tests, or packaged AppImage runs.
 pub fn find_builtin_recipes_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(res) = resource_dir {
-        let p = res.join("recipes");
-        if p.is_dir() {
-            return Some(p);
+        for rel in ["recipes", "_up_/recipes"] {
+            let p = res.join(rel);
+            if p.is_dir() {
+                return Some(p);
+            }
         }
     }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

@@ -4,7 +4,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -85,8 +85,9 @@ fn detect_format(path: &Path) -> AppResult<&'static str> {
         "zip" => Ok("zip"),
         "7z" => Ok("7z"),
         "rar" => Ok("rar"),
+        "001" | "part1" | "part01" => Ok("split"),
         _ => Err(AppError::InvalidInput(format!(
-            "暂不支持的压缩包格式: .{}（目前支持 zip / 7z / rar）",
+            "暂不支持的压缩包格式: .{}（目前支持 zip / 7z / rar / 分卷首卷 .001 / .part1）",
             ext
         ))),
     }
@@ -172,7 +173,7 @@ pub fn preview_archive(
     let fmt = detect_format(archive_path)?;
     match fmt {
         "zip" => preview_zip(archive_path, encoding_override),
-        "7z" | "rar" => preview_external_archive(archive_path, fmt, encoding_override),
+        "7z" | "rar" | "split" => preview_external_archive(archive_path, fmt, encoding_override),
         _ => unreachable!(),
     }
 }
@@ -254,6 +255,26 @@ fn find_command(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn map_external_archive_error(action: &str, tool: &str, stderr: &str, stdout: &str) -> AppError {
+    let combined = format!("{}\n{}", stderr, stdout);
+    let lower = combined.to_ascii_lowercase();
+    if lower.contains("wrong password")
+        || lower.contains("encrypted")
+        || lower.contains("can not open encrypted archive")
+        || lower.contains("password required")
+        || lower.contains("requires a password")
+    {
+        return AppError::Other("该压缩包受密码保护，当前暂不支持直接解压加密压缩包。".into());
+    }
+    let detail = stderr.trim();
+    let msg = if detail.is_empty() {
+        stdout.trim()
+    } else {
+        detail
+    };
+    AppError::Other(format!("{} ({}): {}", action, tool, msg))
+}
+
 fn preview_external_archive(
     archive_path: &Path,
     fmt: &str,
@@ -269,19 +290,27 @@ fn preview_external_archive(
         )));
     }
 
-    let (entries, total_bytes, raw_names_for_detect) = if has_lsar {
+    // For 7z and split volumes (.7z.001 / .part1), prefer `7z`; for rar prefer `lsar`.
+    let prefer_7z = (fmt == "7z" || fmt == "split") && has_7z;
+    let use_lsar = has_lsar && !prefer_7z;
+
+    let (entries, total_bytes, raw_names_for_detect) = if use_lsar {
         let mut cmd = Command::new("lsar");
+        cmd.stdin(Stdio::null());
         if let Some(ov) = encoding_override {
-            if !ov.is_empty() && ov != ENC_AUTO {
-                cmd.arg("-encoding").arg(ov);
+            let trimmed = ov.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(ENC_AUTO) {
+                cmd.arg("-encoding").arg(trimmed);
             }
         }
         let out = cmd.arg(archive_path).output()?;
         if !out.status.success() {
-            return Err(AppError::Other(format!(
-                "无法读取压缩包列表 (lsar): {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+            return Err(map_external_archive_error(
+                "无法读取压缩包列表",
+                "lsar",
+                &String::from_utf8_lossy(&out.stderr),
+                &String::from_utf8_lossy(&out.stdout),
+            ));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut list = Vec::new();
@@ -295,14 +324,17 @@ fn preview_external_archive(
         (list, 0u64, bytes)
     } else {
         let out = Command::new("7z")
-            .args(["l", "-slt"])
+            .stdin(Stdio::null())
+            .args(["l", "-slt", "-p"])
             .arg(archive_path)
             .output()?;
         if !out.status.success() {
-            return Err(AppError::Other(format!(
-                "无法读取压缩包列表 (7z): {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+            return Err(map_external_archive_error(
+                "无法读取压缩包列表",
+                "7z",
+                &String::from_utf8_lossy(&out.stderr),
+                &String::from_utf8_lossy(&out.stdout),
+            ));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut list = Vec::new();
@@ -377,7 +409,7 @@ pub fn extract_archive(
 
     match fmt {
         "zip" => extract_zip(archive_path, dest_parent_dir, encoding_key),
-        "7z" | "rar" => extract_external(archive_path, dest_parent_dir, fmt, encoding_key),
+        "7z" | "rar" | "split" => extract_external(archive_path, dest_parent_dir, fmt, encoding_key),
         _ => unreachable!(),
     }
 }
@@ -548,27 +580,39 @@ fn extract_external(
     let staging_dir = dest_parent_dir.join(format!(".butter-extract-{}", Uuid::new_v4()));
     fs::create_dir_all(&staging_dir)?;
 
-    let status = if has_unar {
+    let prefer_7z = (fmt == "7z" || fmt == "split") && has_7z;
+    let use_unar = has_unar && !prefer_7z;
+
+    let status = if use_unar {
         let mut cmd = Command::new("unar");
-        cmd.arg("-force-overwrite").arg("-no-directory").arg("-output-directory").arg(&staging_dir);
-        if !encoding_key.trim().is_empty() && !encoding_key.eq_ignore_ascii_case(ENC_AUTO) {
-            cmd.arg("-encoding").arg(encoding_key);
+        cmd.stdin(Stdio::null())
+            .arg("-force-overwrite")
+            .arg("-no-directory")
+            .arg("-output-directory")
+            .arg(&staging_dir);
+        let enc_trimmed = encoding_key.trim();
+        if !enc_trimmed.is_empty() && !enc_trimmed.eq_ignore_ascii_case(ENC_AUTO) {
+            cmd.arg("-encoding").arg(enc_trimmed);
         }
         cmd.arg(archive_path).output()?
     } else {
         let out_arg = format!("-o{}", staging_dir.display());
         Command::new("7z")
-            .args(["x", "-y", &out_arg])
+            .stdin(Stdio::null())
+            .args(["x", "-y", "-p", &out_arg])
             .arg(archive_path)
             .output()?
     };
 
     if !status.status.success() {
         let _ = fs::remove_dir_all(&staging_dir);
-        return Err(AppError::Other(format!(
-            "解压失败: {}",
-            String::from_utf8_lossy(&status.stderr).trim()
-        )));
+        let tool = if use_unar { "unar" } else { "7z" };
+        return Err(map_external_archive_error(
+            "解压失败",
+            tool,
+            &String::from_utf8_lossy(&status.stderr),
+            &String::from_utf8_lossy(&status.stdout),
+        ));
     }
 
     let fallback_name = suggest_folder_name(archive_path);

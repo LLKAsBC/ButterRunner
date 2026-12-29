@@ -57,7 +57,13 @@ export function ImportPage({ defaultExtractDir, onScanComplete, onSelectGame }: 
   async function handlePickArchive() {
     const selected = await open({
       multiple: false,
-      filters: [{ name: "游戏压缩包", extensions: ["zip", "7z", "rar"] }],
+      filters: [
+        {
+          name: "游戏压缩包",
+          extensions: ["zip", "7z", "rar", "001", "part1", "part01"],
+        },
+        { name: "所有文件", extensions: ["*"] },
+      ],
     });
     if (typeof selected === "string" && selected) {
       setArchivePath(selected);
