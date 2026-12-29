@@ -200,7 +200,7 @@ export default function App() {
         </nav>
 
         <div className="border-t border-slate-800/80 px-2 pt-3 text-[11px] text-slate-500">
-          <div>阶段 2 · GPL-3.0</div>
+          <div>阶段 3A · AGPL-3.0</div>
           <div className="mt-0.5">
             {runningIds.size > 0 ? `正在运行 ${runningIds.size} 款游戏` : "当前无运行中游戏"}
           </div>

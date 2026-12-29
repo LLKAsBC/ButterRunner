@@ -17,6 +17,13 @@ body,
   font-family: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, -apple-system, sans-serif;
 }
 
+html.overlay-mode,
+body.overlay-mode,
+body.overlay-mode #root {
+  background-color: transparent !important;
+  overflow: hidden;
+}
+
 /* Linux WebKitGTK / GTK dark-mode fixes to prevent white-on-white native controls */
 select,
 input,

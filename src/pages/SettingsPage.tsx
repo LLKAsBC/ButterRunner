@@ -1,9 +1,10 @@
 import { useState, useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { Save, FolderOpen, CheckCircle2, Globe, Languages, Trash2, Plus, KeyRound } from "lucide-react";
+import { Save, FolderOpen, CheckCircle2, Globe, Languages, Trash2, Plus, KeyRound, Sparkles } from "lucide-react";
 import { api, parseIpcError, AppSettings, AppPaths, ProxyMode, MtoolProfile } from "../lib/api";
 import { PasswordBookPanel } from "../components/PasswordBookPanel";
+import { TranslatorSettingsPanel } from "../components/TranslatorSettingsPanel";
 
 interface SettingsPageProps {
   onSettingsSaved: (s: AppSettings) => void;
@@ -330,6 +331,18 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
             </button>
           </div>
         </div>
+      </section>
+
+      {/* AI Translator Engine Settings (Phase 3A) */}
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-5 w-5 text-butter-400" />
+          <h2 className="text-lg font-semibold text-slate-100">AI 翻译引擎（三路线自由切换）</h2>
+        </div>
+        <p className="text-xs text-slate-400">
+          支持云端或本机 AIHub OpenAI 兼容接口（路线 C）、托管本地迷你大模型 llama-server（路线 A）与纯 CPU 离线 ONNX 极速机翻（路线 B）。API Key 绝不写入日志。
+        </p>
+        <TranslatorSettingsPanel />
       </section>
 
       {/* Archive Password Book */}

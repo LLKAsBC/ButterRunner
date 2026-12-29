@@ -6,6 +6,7 @@ mod mtool;
 mod paths;
 mod runtime;
 mod scanner;
+mod translator;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,8 +17,8 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::db::{
     AppSettings, AppSettingsPatch, ArchivePasswordEntry, CreateMtoolProfileInput, Database,
-    GameConfigPatch, GameFilter, GameRecord, GameSummary, InstalledRuntime, MtoolProfile,
-    PrefixRecord,
+    GameConfigPatch, GameFilter, GameRecord, GameSummary, GlossaryEntry, InstalledRuntime,
+    MtoolProfile, PrefixRecord, TranslationHistoryEntry, TranslatorSettings, UpsertGlossaryInput,
 };
 use crate::error::{AppError, AppResult};
 use crate::extractor::{
@@ -41,12 +42,28 @@ use crate::scanner::mtool::detect_mtool_and_translation_files;
 use crate::scanner::pe::inspect_pe_file;
 use crate::scanner::recipes::{find_builtin_recipes_dir, find_recipe_by_id, load_recipes};
 use crate::scanner::{list_exe_candidates, scan_and_persist, ExeCandidate, ScanSummary};
+use crate::translator::brain::{
+    batch_translate_manual_trans as do_batch_translate_mt, translate_turn as do_translate_turn,
+    TranslateOutput, TranslateRequest,
+};
+use crate::translator::clipboard::ClipboardWatchStatus;
+use crate::translator::local_llama::LlamaServerStatus;
+use crate::translator::overlay::{
+    close_subtitle_overlay as do_close_overlay, open_subtitle_overlay as do_open_overlay,
+    update_overlay_window_options as do_update_overlay_opts,
+};
+use crate::translator::secrets::{
+    delete_api_key as do_delete_api_key, get_api_key_status as do_get_api_key_status,
+    save_api_key as do_save_api_key, ApiKeyStatus,
+};
+use crate::translator::TranslatorState;
 
 struct AppState {
     paths: AppPaths,
     db: Database,
     runtime_mgr: RuntimeManager,
     launcher: GameLauncher,
+    translator: TranslatorState,
     builtin_recipes_dir: Option<PathBuf>,
 }
 
@@ -649,6 +666,200 @@ fn get_storage_paths(state: State<'_, AppState>) -> AppPaths {
     state.paths.clone()
 }
 
+// --- Phase 3A: AI Translator, Local Llama, Offline ONNX MT, Glossary & Overlay ---
+
+#[tauri::command]
+fn get_translator_settings(state: State<'_, AppState>) -> AppResult<TranslatorSettings> {
+    state.db.get_translator_settings()
+}
+
+#[tauri::command]
+fn save_translator_settings(
+    state: State<'_, AppState>,
+    settings: TranslatorSettings,
+) -> AppResult<TranslatorSettings> {
+    state.db.save_translator_settings(&settings)
+}
+
+#[tauri::command]
+fn get_api_key_status(state: State<'_, AppState>) -> ApiKeyStatus {
+    do_get_api_key_status(&state.paths)
+}
+
+#[tauri::command]
+fn save_api_key(state: State<'_, AppState>, api_key: String) -> AppResult<ApiKeyStatus> {
+    do_save_api_key(&state.paths, &api_key)
+}
+
+#[tauri::command]
+fn delete_api_key(state: State<'_, AppState>) -> AppResult<()> {
+    do_delete_api_key(&state.paths)
+}
+
+#[tauri::command]
+async fn translate_text(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: TranslateRequest,
+) -> AppResult<TranslateOutput> {
+    let out = do_translate_turn(
+        &state.paths,
+        &state.db,
+        &state.translator.llama_mgr,
+        &state.translator.onnx_engine,
+        &req,
+    )
+    .await?;
+    let _ = tauri::Emitter::emit(&app, "translator://subtitle", &out);
+    Ok(out)
+}
+
+#[tauri::command]
+fn list_glossary(state: State<'_, AppState>, game_id: String) -> AppResult<Vec<GlossaryEntry>> {
+    state.db.list_glossary(&game_id)
+}
+
+#[tauri::command]
+fn upsert_glossary_term(
+    state: State<'_, AppState>,
+    input: UpsertGlossaryInput,
+) -> AppResult<GlossaryEntry> {
+    state.db.upsert_glossary_term(&input)
+}
+
+#[tauri::command]
+fn set_glossary_lock(state: State<'_, AppState>, id: i64, locked: bool) -> AppResult<()> {
+    state.db.set_glossary_lock(id, locked)
+}
+
+#[tauri::command]
+fn delete_glossary_term(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    state.db.delete_glossary_term(id)
+}
+
+#[tauri::command]
+fn list_translation_history(
+    state: State<'_, AppState>,
+    game_id: String,
+    limit: Option<usize>,
+) -> AppResult<Vec<TranslationHistoryEntry>> {
+    state.db.list_translation_history(&game_id, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+fn bump_chapter_epoch(state: State<'_, AppState>, game_id: String) -> AppResult<i64> {
+    state.db.bump_chapter_epoch(&game_id)
+}
+
+#[tauri::command]
+fn clear_translation_history(state: State<'_, AppState>, game_id: String) -> AppResult<()> {
+    state.db.clear_translation_history(&game_id)
+}
+
+#[tauri::command]
+async fn get_llama_server_status(state: State<'_, AppState>) -> AppResult<LlamaServerStatus> {
+    Ok(state.translator.llama_mgr.status().await)
+}
+
+#[tauri::command]
+async fn start_llama_server(state: State<'_, AppState>) -> AppResult<LlamaServerStatus> {
+    let tcfg = state.db.get_translator_settings()?;
+    state.translator.llama_mgr.start(&state.db, &tcfg).await
+}
+
+#[tauri::command]
+async fn stop_llama_server(state: State<'_, AppState>) -> AppResult<LlamaServerStatus> {
+    state.translator.llama_mgr.stop().await;
+    Ok(state.translator.llama_mgr.status().await)
+}
+
+#[tauri::command]
+async fn get_clipboard_watch_status(
+    state: State<'_, AppState>,
+) -> AppResult<ClipboardWatchStatus> {
+    Ok(state.translator.clipboard.status().await)
+}
+
+#[tauri::command]
+async fn set_clipboard_watch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+    enabled: bool,
+) -> AppResult<ClipboardWatchStatus> {
+    if enabled {
+        let gid = game_id.ok_or_else(|| AppError::InvalidInput("启用剪贴板监听需要指定游戏".into()))?;
+        state
+            .translator
+            .clipboard
+            .start(
+                app,
+                state.paths.clone(),
+                state.db.clone(),
+                state.translator.llama_mgr.clone(),
+                state.translator.onnx_engine.clone(),
+                gid,
+            )
+            .await;
+    } else {
+        state.translator.clipboard.stop().await;
+    }
+    Ok(state.translator.clipboard.status().await)
+}
+
+#[tauri::command]
+fn open_subtitle_overlay(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<Option<String>> {
+    do_open_overlay(&app, &state.paths, &state.db, &game_id)
+}
+
+#[tauri::command]
+fn close_subtitle_overlay(app: AppHandle) {
+    do_close_overlay(&app);
+}
+
+#[tauri::command]
+fn update_overlay_window_options(
+    app: AppHandle,
+    always_on_top: bool,
+    click_through: bool,
+) -> AppResult<Option<String>> {
+    do_update_overlay_opts(&app, always_on_top, click_through)
+}
+
+#[tauri::command]
+async fn batch_translate_manual_trans(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<usize> {
+    use std::sync::atomic::Ordering;
+    if state.translator.batch_running.swap(true, Ordering::SeqCst) {
+        return Err(AppError::Conflict("已有批量翻译任务正在运行中".into()));
+    }
+    let res = do_batch_translate_mt(
+        &app,
+        &state.paths,
+        &state.db,
+        &state.translator.llama_mgr,
+        &state.translator.onnx_engine,
+        &state.translator.batch_cancel,
+        &game_id,
+    )
+    .await;
+    state.translator.batch_running.store(false, Ordering::SeqCst);
+    res
+}
+
+#[tauri::command]
+fn cancel_batch_translate_manual_trans(state: State<'_, AppState>) {
+    use std::sync::atomic::Ordering;
+    state.translator.batch_cancel.store(true, Ordering::SeqCst);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let paths = match AppPaths::resolve_runtime().and_then(|p| {
@@ -676,6 +887,7 @@ pub fn run() {
                 db,
                 runtime_mgr: RuntimeManager::new(),
                 launcher: GameLauncher::new(),
+                translator: TranslatorState::default(),
                 builtin_recipes_dir,
             });
 
@@ -733,6 +945,29 @@ pub fn run() {
             get_settings,
             update_settings,
             get_storage_paths,
+            get_translator_settings,
+            save_translator_settings,
+            get_api_key_status,
+            save_api_key,
+            delete_api_key,
+            translate_text,
+            list_glossary,
+            upsert_glossary_term,
+            set_glossary_lock,
+            delete_glossary_term,
+            list_translation_history,
+            bump_chapter_epoch,
+            clear_translation_history,
+            get_llama_server_status,
+            start_llama_server,
+            stop_llama_server,
+            get_clipboard_watch_status,
+            set_clipboard_watch,
+            open_subtitle_overlay,
+            close_subtitle_overlay,
+            update_overlay_window_options,
+            batch_translate_manual_trans,
+            cancel_batch_translate_manual_trans,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ButterRunner");

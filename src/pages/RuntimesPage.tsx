@@ -27,7 +27,19 @@ interface RuntimesPageProps {
   onRuntimesChanged: () => void;
 }
 
-const KIND_ORDER = ["umu", "proton", "font", "nwjs", "easyrpg", "mkxp_z", "renpy"];
+const KIND_ORDER = [
+  "umu",
+  "proton",
+  "font",
+  "nwjs",
+  "easyrpg",
+  "mkxp_z",
+  "renpy",
+  "llama_server",
+  "llm_model",
+  "onnxruntime",
+  "mt_model",
+];
 
 export function RuntimesPage({ progressMap, onRuntimesChanged }: RuntimesPageProps) {
   const [installed, setInstalled] = useState<InstalledRuntime[]>([]);
@@ -366,6 +378,10 @@ export function RuntimesPage({ progressMap, onRuntimesChanged }: RuntimesPagePro
             <option value="nwjs">NW.js</option>
             <option value="easyrpg">EasyRPG Player</option>
             <option value="renpy">Ren'Py SDK</option>
+            <option value="llama_server">llama-server</option>
+            <option value="llm_model">本地 GGUF 模型</option>
+            <option value="onnxruntime">ONNX Runtime</option>
+            <option value="mt_model">离线 ONNX 翻译模型</option>
             <option value="proton">GE-Proton</option>
             <option value="umu">umu-launcher</option>
           </select>

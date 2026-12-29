@@ -264,6 +264,20 @@ impl Database {
                 [],
             )?;
         }
+        let has_history_notes_col: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(translation_history)")?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|r| r.ok())
+                .collect();
+            names.iter().any(|n| n == "notes")
+        };
+        if !has_history_notes_col {
+            conn.execute(
+                "ALTER TABLE translation_history ADD COLUMN notes TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         conn.execute(
             "CREATE TABLE IF NOT EXISTS archive_passwords (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1270,6 +1284,445 @@ impl Database {
         )?;
         Ok(settings)
     }
+
+    // --- Translator Settings ---
+
+    pub fn get_translator_settings(&self) -> AppResult<TranslatorSettings> {
+        let conn = self.lock()?;
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'translator_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match value {
+            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
+            None => Ok(TranslatorSettings::default()),
+        }
+    }
+
+    pub fn save_translator_settings(
+        &self,
+        settings: &TranslatorSettings,
+    ) -> AppResult<TranslatorSettings> {
+        let mut clean = settings.clone();
+        clean.context_window_size = clean.context_window_size.clamp(5, 30);
+        clean.overlay_opacity = clean.overlay_opacity.clamp(0.15, 1.0);
+        clean.overlay_font_size = clean.overlay_font_size.clamp(12, 48);
+        clean.openai_temperature = clean.openai_temperature.clamp(0.0, 2.0);
+        clean.openai_timeout_ms = clean.openai_timeout_ms.clamp(3_000, 180_000);
+        clean.debounce_ms = clean.debounce_ms.clamp(50, 3_000);
+        clean.llama_ctx_size = clean.llama_ctx_size.clamp(512, 8192);
+        clean.llama_threads = clean.llama_threads.clamp(1, 64);
+        if clean.llama_port == 0 {
+            clean.llama_port = 18432;
+        }
+        let json = serde_json::to_string(&clean)?;
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at)
+             VALUES ('translator_settings', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![json, now],
+        )?;
+        Ok(clean)
+    }
+
+    // --- Translation Glossary ---
+
+    pub fn list_glossary(&self, game_id: &str) -> AppResult<Vec<GlossaryEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, game_id, source_term, target_term, category, status, notes, hit_count, created_at, updated_at
+             FROM translation_glossary
+             WHERE game_id = ?1
+             ORDER BY CASE WHEN status = 'locked' THEN 0 ELSE 1 END, hit_count DESC, updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![game_id], |row| {
+                Ok(GlossaryEntry {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    source_term: row.get(2)?,
+                    target_term: row.get(3)?,
+                    category: row.get(4)?,
+                    status: row.get(5)?,
+                    notes: row.get(6)?,
+                    hit_count: row.get(7)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Upsert a glossary entry.
+    /// Hard safety rule: an existing `locked` entry can NEVER be overwritten by `status = 'auto'`.
+    pub fn upsert_glossary_term(&self, input: &UpsertGlossaryInput) -> AppResult<GlossaryEntry> {
+        let src = input.source_term.trim();
+        let dst = input.target_term.trim();
+        if src.is_empty() || dst.is_empty() {
+            return Err(AppError::InvalidInput("词条原文和译名不能为空".into()));
+        }
+        let category = match input.category.as_str() {
+            "person" | "title" | "place" | "skill" | "other" => input.category.as_str(),
+            _ => "other",
+        };
+        let status = if input.status == "locked" { "locked" } else { "auto" };
+        let notes = input.notes.trim();
+        let now = now_unix();
+
+        {
+            let conn = self.lock()?;
+            let existing: Option<(i64, String)> = conn
+                .query_row(
+                    "SELECT id, status FROM translation_glossary WHERE game_id = ?1 AND source_term = ?2",
+                    params![input.game_id, src],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+
+            match existing {
+                Some((id, existing_status)) => {
+                    if existing_status == "locked" && status == "auto" {
+                        // Never overwrite locked entries with automatic suggestions.
+                    } else {
+                        conn.execute(
+                            "UPDATE translation_glossary
+                             SET target_term = ?2, category = ?3, status = ?4, notes = ?5, updated_at = ?6
+                             WHERE id = ?1",
+                            params![id, dst, category, status, notes, now],
+                        )?;
+                    }
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO translation_glossary
+                         (game_id, source_term, target_term, category, status, notes, hit_count, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)",
+                        params![input.game_id, src, dst, category, status, notes, now],
+                    )?;
+                }
+            }
+        }
+
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, game_id, source_term, target_term, category, status, notes, hit_count, created_at, updated_at
+             FROM translation_glossary WHERE game_id = ?1 AND source_term = ?2",
+            params![input.game_id, src],
+            |row| {
+                Ok(GlossaryEntry {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    source_term: row.get(2)?,
+                    target_term: row.get(3)?,
+                    category: row.get(4)?,
+                    status: row.get(5)?,
+                    notes: row.get(6)?,
+                    hit_count: row.get(7)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn set_glossary_lock(&self, id: i64, locked: bool) -> AppResult<()> {
+        let status = if locked { "locked" } else { "auto" };
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE translation_glossary SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, status, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_glossary_term(&self, id: i64) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM translation_glossary WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn record_glossary_hits(&self, ids: &[i64]) -> AppResult<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.lock()?;
+        for id in ids {
+            conn.execute(
+                "UPDATE translation_glossary SET hit_count = hit_count + 1 WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        Ok(())
+    }
+
+    // --- Translation History & Chapter Epoch ---
+
+    pub fn get_current_chapter_epoch(&self, game_id: &str) -> AppResult<i64> {
+        let key = format!("chapter_epoch:{}", game_id);
+        let conn = self.lock()?;
+        let val: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0))
+    }
+
+    pub fn bump_chapter_epoch(&self, game_id: &str) -> AppResult<i64> {
+        let next = self.get_current_chapter_epoch(game_id)? + 1;
+        let key = format!("chapter_epoch:{}", game_id);
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![key, next.to_string(), now],
+        )?;
+        Ok(next)
+    }
+
+    pub fn append_translation_history(
+        &self,
+        input: &AppendHistoryInput,
+    ) -> AppResult<TranslationHistoryEntry> {
+        let now = now_unix();
+        let id = {
+            let conn = self.lock()?;
+            conn.execute(
+                "INSERT INTO translation_history
+                 (game_id, speaker_src, speaker_dst, source_text, translated_text, source_mode, chapter_epoch, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    input.game_id,
+                    input.speaker_src,
+                    input.speaker_dst,
+                    input.source_text,
+                    input.translated_text,
+                    input.source_mode,
+                    input.chapter_epoch,
+                    input.notes,
+                    now
+                ],
+            )?;
+            conn.last_insert_rowid()
+        };
+        Ok(TranslationHistoryEntry {
+            id,
+            game_id: input.game_id.clone(),
+            speaker_src: input.speaker_src.clone(),
+            speaker_dst: input.speaker_dst.clone(),
+            source_text: input.source_text.clone(),
+            translated_text: input.translated_text.clone(),
+            source_mode: input.source_mode.clone(),
+            chapter_epoch: input.chapter_epoch,
+            notes: input.notes.clone(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_translation_history(
+        &self,
+        game_id: &str,
+        limit: usize,
+    ) -> AppResult<Vec<TranslationHistoryEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, game_id, speaker_src, speaker_dst, source_text, translated_text, source_mode, chapter_epoch, notes, created_at
+             FROM translation_history
+             WHERE game_id = ?1
+             ORDER BY id DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![game_id, limit as i64], |row| {
+                Ok(TranslationHistoryEntry {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    speaker_src: row.get(2)?,
+                    speaker_dst: row.get(3)?,
+                    source_text: row.get(4)?,
+                    translated_text: row.get(5)?,
+                    source_mode: row.get(6)?,
+                    chapter_epoch: row.get(7)?,
+                    notes: row.get(8)?,
+                    created_at: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Returns the most recent `limit` lines strictly from `chapter_epoch`, ordered oldest -> newest for prompt injection.
+    pub fn list_context_history(
+        &self,
+        game_id: &str,
+        chapter_epoch: i64,
+        limit: usize,
+    ) -> AppResult<Vec<TranslationHistoryEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, game_id, speaker_src, speaker_dst, source_text, translated_text, source_mode, chapter_epoch, notes, created_at
+             FROM translation_history
+             WHERE game_id = ?1 AND chapter_epoch = ?2
+             ORDER BY id DESC
+             LIMIT ?3",
+        )?;
+        let mut rows = stmt
+            .query_map(params![game_id, chapter_epoch, limit as i64], |row| {
+                Ok(TranslationHistoryEntry {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    speaker_src: row.get(2)?,
+                    speaker_dst: row.get(3)?,
+                    source_text: row.get(4)?,
+                    translated_text: row.get(5)?,
+                    source_mode: row.get(6)?,
+                    chapter_epoch: row.get(7)?,
+                    notes: row.get(8)?,
+                    created_at: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    pub fn clear_translation_history(&self, game_id: &str) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM translation_history WHERE game_id = ?1",
+            params![game_id],
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslatorSettings {
+    pub backend: String, // "openai" | "local_llama" | "local_onnx"
+    pub openai_base_url: String,
+    pub openai_model: String,
+    pub openai_temperature: f32,
+    pub openai_timeout_ms: u64,
+    pub openai_enable_vision: bool,
+    pub llama_model_path: String,
+    pub llama_force_cpu: bool,
+    pub llama_port: u16,
+    pub llama_ctx_size: u32,
+    pub llama_threads: u32,
+    pub onnx_src_lang: String,
+    pub onnx_tgt_lang: String,
+    pub trigger_mode: String, // "hotkey" | "auto"
+    pub hotkey_translate: String,
+    pub hotkey_quick_area: String,
+    pub debounce_ms: u64,
+    pub context_window_size: usize,
+    pub enable_notes_in_dialogue: bool,
+    pub clipboard_watch_enabled: bool,
+    pub overlay_opacity: f32,
+    pub overlay_font_size: u32,
+    pub overlay_bilingual: bool,
+    pub overlay_show_notes: bool,
+    pub overlay_always_on_top: bool,
+    pub overlay_click_through: bool,
+}
+
+impl Default for TranslatorSettings {
+    fn default() -> Self {
+        Self {
+            backend: "openai".into(),
+            openai_base_url: "https://api.deepseek.com/v1".into(),
+            openai_model: "deepseek-chat".into(),
+            openai_temperature: 0.3,
+            openai_timeout_ms: 30_000,
+            openai_enable_vision: false,
+            llama_model_path: String::new(),
+            llama_force_cpu: true,
+            llama_port: 18432,
+            llama_ctx_size: 2048,
+            llama_threads: 4,
+            onnx_src_lang: "jpn_Jpan".into(),
+            onnx_tgt_lang: "zho_Hans".into(),
+            trigger_mode: "hotkey".into(),
+            hotkey_translate: "Ctrl+Shift+T".into(),
+            hotkey_quick_area: "Ctrl+Shift+S".into(),
+            debounce_ms: 300,
+            context_window_size: 15,
+            enable_notes_in_dialogue: false,
+            clipboard_watch_enabled: false,
+            overlay_opacity: 0.82,
+            overlay_font_size: 18,
+            overlay_bilingual: true,
+            overlay_show_notes: true,
+            overlay_always_on_top: true,
+            overlay_click_through: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlossaryEntry {
+    pub id: i64,
+    pub game_id: String,
+    pub source_term: String,
+    pub target_term: String,
+    pub category: String,
+    pub status: String, // "auto" | "locked"
+    pub notes: String,
+    pub hit_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertGlossaryInput {
+    pub game_id: String,
+    pub source_term: String,
+    pub target_term: String,
+    pub category: String,
+    pub status: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslationHistoryEntry {
+    pub id: i64,
+    pub game_id: String,
+    pub speaker_src: Option<String>,
+    pub speaker_dst: Option<String>,
+    pub source_text: String,
+    pub translated_text: String,
+    pub source_mode: String,
+    pub chapter_epoch: i64,
+    pub notes: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppendHistoryInput {
+    pub game_id: String,
+    pub speaker_src: Option<String>,
+    pub speaker_dst: Option<String>,
+    pub source_text: String,
+    pub translated_text: String,
+    pub source_mode: String,
+    pub chapter_epoch: i64,
+    pub notes: String,
 }
 
 #[cfg(test)]
@@ -1389,5 +1842,59 @@ mod tests {
         assert!(!cleared.has_embedded_mtool);
         assert!(cleared.embedded_mtool_exe.is_none());
         assert!(!cleared.prefer_mtool_launch);
+
+        // Test translator settings clamping & persistence
+        let ts = db
+            .save_translator_settings(&TranslatorSettings {
+                context_window_size: 99,
+                overlay_opacity: 0.01,
+                backend: "local_llama".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ts.context_window_size, 30);
+        assert!((ts.overlay_opacity - 0.15).abs() < 0.001);
+        assert_eq!(db.get_translator_settings().unwrap().backend, "local_llama");
+
+        // Test glossary lock protection: auto must NEVER overwrite locked
+        db.upsert_glossary_term(&UpsertGlossaryInput {
+            game_id: game.id.clone(),
+            source_term: "アリス".into(),
+            target_term: "艾莉丝".into(),
+            category: "person".into(),
+            status: "locked".into(),
+            notes: "主角".into(),
+        })
+        .unwrap();
+        let after_auto = db
+            .upsert_glossary_term(&UpsertGlossaryInput {
+                game_id: game.id.clone(),
+                source_term: "アリス".into(),
+                target_term: "爱丽丝".into(),
+                category: "person".into(),
+                status: "auto".into(),
+                notes: "".into(),
+            })
+            .unwrap();
+        assert_eq!(after_auto.status, "locked");
+        assert_eq!(after_auto.target_term, "艾莉丝");
+
+        // Test chapter epoch isolation
+        let ep0 = db.get_current_chapter_epoch(&game.id).unwrap();
+        db.append_translation_history(&AppendHistoryInput {
+            game_id: game.id.clone(),
+            speaker_src: Some("アリス".into()),
+            speaker_dst: Some("艾莉丝".into()),
+            source_text: "おはよう".into(),
+            translated_text: "早上好".into(),
+            source_mode: "clipboard".into(),
+            chapter_epoch: ep0,
+            notes: "".into(),
+        })
+        .unwrap();
+        let ep1 = db.bump_chapter_epoch(&game.id).unwrap();
+        assert_eq!(ep1, ep0 + 1);
+        assert!(db.list_context_history(&game.id, ep1, 10).unwrap().is_empty());
+        assert_eq!(db.list_translation_history(&game.id, 10).unwrap().len(), 1);
     }
 }

@@ -168,11 +168,21 @@ impl RuntimeManager {
             Ok(mut items) => results.append(&mut items),
             Err(e) => errors.push(format!("Ren'Py SDK: {}", e)),
         }
+        match fetch_llama_server_releases(&client, &installed_map).await {
+            Ok(mut items) => results.append(&mut items),
+            Err(e) => errors.push(format!("llama-server: {}", e)),
+        }
+        match fetch_onnxruntime_releases(&client, &installed_map).await {
+            Ok(mut items) => results.append(&mut items),
+            Err(e) => errors.push(format!("ONNX Runtime: {}", e)),
+        }
+        results.extend(builtin_llm_model_entries(&installed_map));
+        results.extend(builtin_mt_model_entries(&installed_map));
 
         // mkxp-z only distributes Linux binaries via GitHub Actions artifacts (requires login).
         results.push(mkxp_z_manual_entry(&installed_map));
 
-        if results.len() == 1 && !errors.is_empty() {
+        if results.len() <= 4 && !errors.is_empty() {
             return Err(AppError::Other(format!(
                 "无法获取上游组件列表（可在设置中配置代理后重试）: {}",
                 errors.join("；")
@@ -221,8 +231,6 @@ impl RuntimeManager {
 
         let settings = db.get_app_settings()?;
         let client = Self::build_http_client(&settings)?;
-        let part_path = paths.downloads_dir.join(format!("{}.part", info.id));
-        let final_archive = paths.downloads_dir.join(&info.asset_name);
 
         let emit = |phase: &str, msg: String, downloaded: u64, total: u64, speed: u64| {
             let _ = app.emit(
@@ -237,6 +245,14 @@ impl RuntimeManager {
                 },
             );
         };
+
+        // Special case: multi-file ONNX MT model package (NLLB-200 quantized).
+        if info.kind == "mt_model" && info.id == "onnx-mt-nllb-600m-q8" {
+            return install_nllb_mt_package(&client, paths, db, &info, &emit).await;
+        }
+
+        let part_path = paths.downloads_dir.join(format!("{}.part", info.id));
+        let final_archive = paths.downloads_dir.join(&info.asset_name);
 
         emit(
             "downloading",
@@ -289,10 +305,11 @@ impl RuntimeManager {
             0,
         );
 
-        let target_parent = if info.kind == "font" {
-            &paths.fonts_dir
-        } else {
-            &paths.runtimes_dir
+        let target_parent = match info.kind.as_str() {
+            "font" => &paths.fonts_dir,
+            "llm_model" => &paths.llm_models_dir,
+            "mt_model" => &paths.mt_models_dir,
+            _ => &paths.runtimes_dir,
         };
         let target_dir = target_parent.join(&info.id);
         let staging_dir = target_parent.join(format!(".staging-{}", info.id));
@@ -391,7 +408,19 @@ impl RuntimeManager {
         version: &str,
         path_str: &str,
     ) -> AppResult<InstalledRuntime> {
-        let valid_kinds = ["umu", "proton", "font", "nwjs", "easyrpg", "mkxp_z", "renpy"];
+        let valid_kinds = [
+            "umu",
+            "proton",
+            "font",
+            "nwjs",
+            "easyrpg",
+            "mkxp_z",
+            "renpy",
+            "llama_server",
+            "llm_model",
+            "onnxruntime",
+            "mt_model",
+        ];
         if !valid_kinds.contains(&kind) {
             return Err(AppError::InvalidInput(format!("不支持的运行时类型: {}", kind)));
         }
@@ -406,7 +435,9 @@ impl RuntimeManager {
             raw_path.clone()
         };
 
-        if effective.is_file() && kind != "font" && kind != "proton" {
+        if effective.is_file()
+            && !matches!(kind, "font" | "proton" | "llm_model" | "onnxruntime" | "mt_model")
+        {
             let mut perms = fs::metadata(&effective)?.permissions();
             perms.set_mode(perms.mode() | 0o755);
             let _ = fs::set_permissions(&effective, perms);
@@ -455,10 +486,11 @@ impl RuntimeManager {
             .ok_or_else(|| AppError::NotFound(format!("未找到已安装组件: {}", id)))?;
 
         // Only delete directories managed by ButterRunner; never delete user-imported external paths.
-        let parent = if existing.kind == "font" {
-            &paths.fonts_dir
-        } else {
-            &paths.runtimes_dir
+        let parent = match existing.kind.as_str() {
+            "font" => &paths.fonts_dir,
+            "llm_model" => &paths.llm_models_dir,
+            "mt_model" => &paths.mt_models_dir,
+            _ => &paths.runtimes_dir,
         };
         let root_dir = parent.join(&existing.id);
         if root_dir.exists() && root_dir.starts_with(parent) {
@@ -926,6 +958,9 @@ fn extract_runtime_archive(archive_path: &Path, asset_name: &str, dest_dir: &Pat
         let mut perms = fs::metadata(&out)?.permissions();
         perms.set_mode(perms.mode() | 0o755);
         fs::set_permissions(&out, perms)?;
+    } else if lower.ends_with(".gguf") {
+        let out = dest_dir.join(asset_name);
+        fs::copy(archive_path, &out)?;
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         let f = File::open(archive_path)?;
         let gz = GzDecoder::new(f);
@@ -978,6 +1013,7 @@ fn mark_runtime_binaries_executable(kind: &str, dir: &Path) -> AppResult<()> {
         "renpy" => &["renpy.sh"],
         "mkxp_z" => &["mkxp-z", "mkxp-z.x86_64", "mkxp-z-linux"],
         "easyrpg" => &["easyrpg-player"],
+        "llama_server" => &["llama-server", "llama-cli"],
         _ => return Ok(()),
     };
     for entry in WalkDir::new(dir).max_depth(4).into_iter().flatten() {
@@ -1016,6 +1052,16 @@ fn resolve_effective_install_path(kind: &str, target_dir: &Path) -> PathBuf {
             l == "mkxp-z" || l.starts_with("mkxp-z.") || l.starts_with("mkxp-z-")
         })
         .unwrap_or_else(|| target_dir.to_path_buf()),
+        "llama_server" => find_first_matching_file(target_dir, 3, |n| n == "llama-server")
+            .unwrap_or_else(|| target_dir.to_path_buf()),
+        "onnxruntime" => find_first_matching_file(target_dir, 3, |n| {
+            n == "libonnxruntime.so" || n.starts_with("libonnxruntime.so.")
+        })
+        .unwrap_or_else(|| target_dir.to_path_buf()),
+        "llm_model" => find_first_matching_file(target_dir, 2, |n| {
+            n.to_ascii_lowercase().ends_with(".gguf")
+        })
+        .unwrap_or_else(|| target_dir.to_path_buf()),
         _ => target_dir.to_path_buf(),
     }
 }
@@ -1033,4 +1079,318 @@ where
         }
     }
     None
+}
+
+async fn fetch_llama_server_releases(
+    client: &Client,
+    installed: &HashMap<String, InstalledRuntime>,
+) -> AppResult<Vec<RemoteRuntimeInfo>> {
+    let url = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8";
+    let releases: Vec<GhRelease> = client.get(url).send().await?.error_for_status()?.json().await?;
+    let mut out = Vec::new();
+    for rel in releases
+        .into_iter()
+        .filter(|r| !r.draft && r.tag_name.starts_with('b'))
+    {
+        let cpu_name = format!("llama-{}-bin-ubuntu-x64.tar.gz", rel.tag_name);
+        let vk_name = format!("llama-{}-bin-ubuntu-vulkan-x64.tar.gz", rel.tag_name);
+        let cpu_asset = rel.assets.iter().find(|a| a.name == cpu_name);
+        let vk_asset = rel.assets.iter().find(|a| a.name == vk_name);
+        if cpu_asset.is_none() && vk_asset.is_none() {
+            continue;
+        }
+        if let Some(asset) = cpu_asset {
+            let id = format!("llama-server-cpu-{}", rel.tag_name);
+            let inst = installed.get(&id);
+            let (checksum_kind, expected_digest) = match parse_github_digest(&asset.digest) {
+                Some((k, h)) => (Some(k), Some(h)),
+                None => (None, None),
+            };
+            let verified = expected_digest.is_some();
+            out.push(RemoteRuntimeInfo {
+                id,
+                kind: "llama_server".into(),
+                name: format!("llama-server {} (纯 CPU · 0 显存)", rel.tag_name),
+                version: rel.tag_name.clone(),
+                description: "路线 A 本地迷你大模型服务引擎（纯 CPU 运行，不与 3D 游戏争抢显存）".into(),
+                asset_name: asset.name.clone(),
+                download_url: asset.browser_download_url.clone(),
+                checksum_url: None,
+                checksum_kind,
+                expected_digest,
+                size_bytes: asset.size,
+                published_at: rel.published_at.clone(),
+                installed: inst.is_some(),
+                is_default: inst.is_some_and(|i| i.is_default),
+                upstream_verified: verified,
+                manual_only: false,
+                manual_guide_url: None,
+            });
+        }
+        if let Some(asset) = vk_asset {
+            let id = format!("llama-server-vulkan-{}", rel.tag_name);
+            let inst = installed.get(&id);
+            let (checksum_kind, expected_digest) = match parse_github_digest(&asset.digest) {
+                Some((k, h)) => (Some(k), Some(h)),
+                None => (None, None),
+            };
+            let verified = expected_digest.is_some();
+            out.push(RemoteRuntimeInfo {
+                id,
+                kind: "llama_server".into(),
+                name: format!("llama-server {} (Vulkan GPU 通用加速)", rel.tag_name),
+                version: rel.tag_name.clone(),
+                description: "路线 A 本地迷你大模型服务引擎（支持 Vulkan GPU 加速，适合 2D 游戏高速翻译）".into(),
+                asset_name: asset.name.clone(),
+                download_url: asset.browser_download_url.clone(),
+                checksum_url: None,
+                checksum_kind,
+                expected_digest,
+                size_bytes: asset.size,
+                published_at: rel.published_at.clone(),
+                installed: inst.is_some(),
+                is_default: inst.is_some_and(|i| i.is_default),
+                upstream_verified: verified,
+                manual_only: false,
+                manual_guide_url: None,
+            });
+        }
+        break;
+    }
+    Ok(out)
+}
+
+async fn fetch_onnxruntime_releases(
+    client: &Client,
+    installed: &HashMap<String, InstalledRuntime>,
+) -> AppResult<Vec<RemoteRuntimeInfo>> {
+    let url = "https://api.github.com/repos/microsoft/onnxruntime/releases?per_page=10";
+    let releases: Vec<GhRelease> = client.get(url).send().await?.error_for_status()?.json().await?;
+    let mut out = Vec::new();
+    for rel in releases
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease && r.tag_name.starts_with("v1."))
+    {
+        let ver = rel.tag_name.trim_start_matches('v');
+        let target_name = format!("onnxruntime-linux-x64-{}.tgz", ver);
+        let Some(asset) = rel.assets.iter().find(|a| a.name == target_name) else {
+            continue;
+        };
+        let id = format!("onnxruntime-cpu-{}", ver);
+        let inst = installed.get(&id);
+        let (checksum_kind, expected_digest) = match parse_github_digest(&asset.digest) {
+            Some((k, h)) => (Some(k), Some(h)),
+            None => (None, None),
+        };
+        let verified = expected_digest.is_some();
+        out.push(RemoteRuntimeInfo {
+            id,
+            kind: "onnxruntime".into(),
+            name: format!("ONNX Runtime {} (Linux CPU 动态库)", ver),
+            version: ver.to_string(),
+            description: "路线 B 离线极速机翻与后续阶段 3B 本地 OCR 共用的纯 CPU 推理库（0 显存）".into(),
+            asset_name: asset.name.clone(),
+            download_url: asset.browser_download_url.clone(),
+            checksum_url: None,
+            checksum_kind,
+            expected_digest,
+            size_bytes: asset.size,
+            published_at: rel.published_at,
+            installed: inst.is_some(),
+            is_default: inst.is_some_and(|i| i.is_default),
+            upstream_verified: verified,
+            manual_only: false,
+            manual_guide_url: None,
+        });
+        break;
+    }
+    Ok(out)
+}
+
+fn builtin_llm_model_entries(installed: &HashMap<String, InstalledRuntime>) -> Vec<RemoteRuntimeInfo> {
+    let items = [
+        (
+            "gguf-qwen25-05b-q4",
+            "Qwen2.5-0.5B-Instruct (Q4_K_M · 超快轻量)",
+            "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            491_400_032u64,
+            "Apache-2.0 · 约 469 MB。纯 CPU 秒级响应，适合配合人名词典快速推剧情（你也可在设置页直接选本机已有 GGUF）。",
+        ),
+        (
+            "gguf-qwen25-15b-q4",
+            "Qwen2.5-1.5B-Instruct (Q4_K_M · 均衡推荐)",
+            "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            1_117_320_736u64,
+            "Apache-2.0 · 约 1.04 GB。兼顾速度与文档解释质量，日译中明显比 0.5B 通顺。",
+        ),
+    ];
+    items
+        .into_iter()
+        .map(|(id, name, asset, url, size, desc)| {
+            let inst = installed.get(id);
+            RemoteRuntimeInfo {
+                id: id.into(),
+                kind: "llm_model".into(),
+                name: name.into(),
+                version: "Q4_K_M".into(),
+                description: desc.into(),
+                asset_name: asset.into(),
+                download_url: url.into(),
+                checksum_url: None,
+                checksum_kind: None,
+                expected_digest: None,
+                size_bytes: size,
+                published_at: None,
+                installed: inst.is_some(),
+                is_default: inst.is_some_and(|i| i.is_default),
+                upstream_verified: false,
+                manual_only: false,
+                manual_guide_url: None,
+            }
+        })
+        .collect()
+}
+
+fn builtin_mt_model_entries(installed: &HashMap<String, InstalledRuntime>) -> Vec<RemoteRuntimeInfo> {
+    let id = "onnx-mt-nllb-600m-q8";
+    let inst = installed.get(id);
+    vec![RemoteRuntimeInfo {
+        id: id.into(),
+        kind: "mt_model".into(),
+        name: "NLLB-200-distilled-600M (INT8 ONNX 离线机翻)".into(),
+        version: "quantized".into(),
+        description: "路线 B 纯 CPU 传统神经网络机翻模型包（日→中 / 英→中直译，共约 870 MB，0 显存占用，需先安装上方 ONNX Runtime）。".into(),
+        asset_name: "nllb-200-distilled-600M (4 files)".into(),
+        download_url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/main".into(),
+        checksum_url: None,
+        checksum_kind: None,
+        expected_digest: None,
+        size_bytes: 912_000_000,
+        published_at: None,
+        installed: inst.is_some(),
+        is_default: inst.is_some_and(|i| i.is_default),
+        upstream_verified: false,
+        manual_only: false,
+        manual_guide_url: None,
+    }]
+}
+
+async fn install_nllb_mt_package<F>(
+    client: &Client,
+    paths: &AppPaths,
+    db: &Database,
+    info: &RemoteRuntimeInfo,
+    emit: &F,
+) -> AppResult<InstalledRuntime>
+where
+    F: Fn(&str, String, u64, u64, u64),
+{
+    let base_url = info.download_url.trim_end_matches('/');
+    let files: &[(&str, &str, u64)] = &[
+        ("config.json", "config.json", 873),
+        ("tokenizer.json", "tokenizer.json", 17_331_224),
+        ("onnx/encoder_model_quantized.onnx", "encoder_model_quantized.onnx", 419_120_483),
+        ("onnx/decoder_model_quantized.onnx", "decoder_model_quantized.onnx", 475_505_771),
+    ];
+    let grand_total: u64 = files.iter().map(|(_, _, sz)| *sz).sum();
+    let target_dir = paths.mt_models_dir.join(&info.id);
+    let staging_dir = paths.mt_models_dir.join(format!(".staging-{}", info.id));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)?;
+
+    let mut completed_bytes = 0u64;
+    let start_all = Instant::now();
+
+    for (remote_rel, local_name, approx_size) in files {
+        let file_url = format!("{}/{}", base_url, remote_rel);
+        let part_path = staging_dir.join(format!("{}.part", local_name));
+        let final_path = staging_dir.join(local_name);
+
+        let resp = match client.get(&file_url).send().await {
+            Ok(r) => match r.error_for_status() {
+                Ok(ok) => ok,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    emit("failed", format!("下载 {} 失败: {}", local_name, e), completed_bytes, grand_total, 0);
+                    return Err(e.into());
+                }
+            },
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                emit("failed", format!("下载 {} 失败: {}", local_name, e), completed_bytes, grand_total, 0);
+                return Err(e.into());
+            }
+        };
+
+        let mut f = File::create(&part_path)?;
+        let mut stream = resp.bytes_stream();
+        let mut file_bytes = 0u64;
+        let mut last_emit = Instant::now();
+
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| {
+                let _ = fs::remove_dir_all(&staging_dir);
+                AppError::from(e)
+            })?;
+            f.write_all(&bytes)?;
+            file_bytes = file_bytes.saturating_add(bytes.len() as u64);
+
+            if last_emit.elapsed() >= Duration::from_millis(120) {
+                let cur_total = completed_bytes + file_bytes;
+                let elapsed = start_all.elapsed().as_secs_f64().max(0.001);
+                let speed = (cur_total as f64 / elapsed) as u64;
+                emit(
+                    "downloading",
+                    format!("正在下载 {}…", local_name),
+                    cur_total,
+                    grand_total.max(cur_total + approx_size.saturating_sub(file_bytes)),
+                    speed,
+                );
+                last_emit = Instant::now();
+            }
+        }
+        f.flush()?;
+        if file_bytes == 0 {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(AppError::Other(format!("下载的模型文件为空: {}", local_name)));
+        }
+        fs::rename(&part_path, &final_path)?;
+        completed_bytes = completed_bytes.saturating_add(file_bytes);
+    }
+
+    let backup_dir = paths.mt_models_dir.join(format!(".old-{}", info.id));
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    if target_dir.exists() {
+        fs::rename(&target_dir, &backup_dir)?;
+    }
+    if let Err(e) = fs::rename(&staging_dir, &target_dir) {
+        if backup_dir.exists() {
+            let _ = fs::rename(&backup_dir, &target_dir);
+        }
+        emit("failed", format!("安装切换失败: {}", e), completed_bytes, completed_bytes, 0);
+        return Err(e.into());
+    }
+    let _ = fs::remove_dir_all(&backup_dir);
+
+    let record = InstalledRuntime {
+        id: info.id.clone(),
+        kind: info.kind.clone(),
+        name: info.name.clone(),
+        version: info.version.clone(),
+        install_path: target_dir.to_string_lossy().to_string(),
+        source_url: Some(info.download_url.clone()),
+        sha256: None,
+        size_bytes: completed_bytes as i64,
+        is_default: true,
+        installed_at: now_unix(),
+    };
+    db.upsert_runtime(&record)?;
+    emit("completed", format!("{} 安装完成", info.name), completed_bytes, completed_bytes, 0);
+    Ok(record)
 }

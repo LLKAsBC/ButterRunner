@@ -39,6 +39,7 @@ import {
   localeLabel,
   runnerModeLabel,
 } from "../lib/api";
+import { GameTranslatorPanel } from "../components/GameTranslatorPanel";
 
 interface GameDetailPageProps {
   gameId: string;
@@ -930,6 +931,13 @@ export function GameDetailPage({
           )}
         </div>
       </section>
+
+      {/* AI Translator & Glossary Panel (Phase 3A) */}
+      <GameTranslatorPanel
+        gameId={g.id}
+        hasManualTrans={Boolean(detail.translation_files.manual_trans)}
+        onRefreshDetail={refresh}
+      />
 
       {/* Collapsible Advanced Settings */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/60">

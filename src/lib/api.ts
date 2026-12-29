@@ -368,6 +368,8 @@ export interface AppPaths {
   runtimes_dir: string;
   fonts_dir: string;
   ocr_models_dir: string;
+  mt_models_dir: string;
+  llm_models_dir: string;
   prefixes_dir: string;
   covers_dir: string;
   backups_dir: string;
@@ -479,7 +481,154 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   updateSettings: (patch: AppSettingsPatch) => invoke<AppSettings>("update_settings", { patch }),
   getStoragePaths: () => invoke<AppPaths>("get_storage_paths"),
+  // Phase 3A: AI Translator
+  getTranslatorSettings: () => invoke<TranslatorSettings>("get_translator_settings"),
+  saveTranslatorSettings: (settings: TranslatorSettings) =>
+    invoke<TranslatorSettings>("save_translator_settings", { settings }),
+  getApiKeyStatus: () => invoke<ApiKeyStatus>("get_api_key_status"),
+  saveApiKey: (apiKey: string) => invoke<ApiKeyStatus>("save_api_key", { apiKey }),
+  deleteApiKey: () => invoke<void>("delete_api_key"),
+  translateText: (req: TranslateRequest) => invoke<TranslateOutput>("translate_text", { req }),
+  listGlossary: (gameId: string) => invoke<GlossaryEntry[]>("list_glossary", { gameId }),
+  upsertGlossaryTerm: (input: UpsertGlossaryInput) =>
+    invoke<GlossaryEntry>("upsert_glossary_term", { input }),
+  setGlossaryLock: (id: number, locked: boolean) =>
+    invoke<void>("set_glossary_lock", { id, locked }),
+  deleteGlossaryTerm: (id: number) => invoke<void>("delete_glossary_term", { id }),
+  listTranslationHistory: (gameId: string, limit = 50) =>
+    invoke<TranslationHistoryEntry[]>("list_translation_history", { gameId, limit }),
+  bumpChapterEpoch: (gameId: string) => invoke<number>("bump_chapter_epoch", { gameId }),
+  clearTranslationHistory: (gameId: string) =>
+    invoke<void>("clear_translation_history", { gameId }),
+  getLlamaServerStatus: () => invoke<LlamaServerStatus>("get_llama_server_status"),
+  startLlamaServer: () => invoke<LlamaServerStatus>("start_llama_server"),
+  stopLlamaServer: () => invoke<LlamaServerStatus>("stop_llama_server"),
+  getClipboardWatchStatus: () => invoke<ClipboardWatchStatus>("get_clipboard_watch_status"),
+  setClipboardWatch: (gameId: string | null, enabled: boolean) =>
+    invoke<ClipboardWatchStatus>("set_clipboard_watch", { gameId, enabled }),
+  openSubtitleOverlay: (gameId: string) =>
+    invoke<string | null>("open_subtitle_overlay", { gameId }),
+  closeSubtitleOverlay: () => invoke<void>("close_subtitle_overlay"),
+  updateOverlayWindowOptions: (alwaysOnTop: boolean, clickThrough: boolean) =>
+    invoke<string | null>("update_overlay_window_options", { alwaysOnTop, clickThrough }),
+  batchTranslateManualTrans: (gameId: string) =>
+    invoke<number>("batch_translate_manual_trans", { gameId }),
+  cancelBatchTranslateManualTrans: () => invoke<void>("cancel_batch_translate_manual_trans"),
 };
+
+export interface TranslatorSettings {
+  backend: "openai" | "local_llama" | "local_onnx" | string;
+  openai_base_url: string;
+  openai_model: string;
+  openai_temperature: number;
+  openai_timeout_ms: number;
+  openai_enable_vision: boolean;
+  llama_model_path: string;
+  llama_force_cpu: boolean;
+  llama_port: number;
+  llama_ctx_size: number;
+  llama_threads: number;
+  onnx_src_lang: string;
+  onnx_tgt_lang: string;
+  trigger_mode: "hotkey" | "auto" | string;
+  hotkey_translate: string;
+  hotkey_quick_area: string;
+  debounce_ms: number;
+  context_window_size: number;
+  enable_notes_in_dialogue: boolean;
+  clipboard_watch_enabled: boolean;
+  overlay_opacity: number;
+  overlay_font_size: number;
+  overlay_bilingual: boolean;
+  overlay_show_notes: boolean;
+  overlay_always_on_top: boolean;
+  overlay_click_through: boolean;
+}
+
+export interface ApiKeyStatus {
+  configured: boolean;
+  backend: "keyring" | "file_0600" | "none" | string;
+  masked_preview: string | null;
+}
+
+export interface TranslateRequest {
+  game_id: string;
+  speaker_src?: string | null;
+  source_text: string;
+  source_mode?: string;
+  request_notes?: boolean;
+  record_history?: boolean;
+}
+
+export interface TranslateOutput {
+  speaker_src: string | null;
+  speaker_dst: string | null;
+  source_text: string;
+  translated_text: string;
+  notes: string | null;
+  new_terms_added: number;
+  backend_used: string;
+  latency_ms: number;
+  history_id: number | null;
+}
+
+export interface GlossaryEntry {
+  id: number;
+  game_id: string;
+  source_term: string;
+  target_term: string;
+  category: string;
+  status: "auto" | "locked" | string;
+  notes: string;
+  hit_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UpsertGlossaryInput {
+  game_id: string;
+  source_term: string;
+  target_term: string;
+  category: string;
+  status: "auto" | "locked" | string;
+  notes?: string;
+}
+
+export interface TranslationHistoryEntry {
+  id: number;
+  game_id: string;
+  speaker_src: string | null;
+  speaker_dst: string | null;
+  source_text: string;
+  translated_text: string;
+  source_mode: string;
+  chapter_epoch: number;
+  notes: string;
+  created_at: number;
+}
+
+export interface LlamaServerStatus {
+  running: boolean;
+  pid: number | null;
+  port: number;
+  model_path: string | null;
+  force_cpu: boolean;
+  base_url: string | null;
+  last_error: string | null;
+}
+
+export interface ClipboardWatchStatus {
+  active: boolean;
+  game_id: string | null;
+}
+
+export interface BatchTranslateProgress {
+  game_id: string;
+  phase: "running" | "completed" | "cancelled" | "failed" | string;
+  total: number;
+  completed: number;
+  message: string;
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -559,6 +708,14 @@ export function runtimeKindLabel(kind: string): string {
       return "原生引擎（mkxp-z）";
     case "renpy":
       return "原生引擎（Ren'Py SDK）";
+    case "llama_server":
+      return "路线 A · 本地大模型引擎（llama-server）";
+    case "llm_model":
+      return "路线 A · 迷你翻译大模型（GGUF）";
+    case "onnxruntime":
+      return "路线 B / 3B · ONNX Runtime 纯 CPU 动态库";
+    case "mt_model":
+      return "路线 B · 离线 ONNX 极速机翻模型（NLLB-200）";
     default:
       return kind;
   }
