@@ -1,39 +1,93 @@
 # ButterRunner
 
-**ButterRunner** 是一款面向 **Linux 桌面与掌机（Steam Deck / Bazzite / Arch / Fedora / Ubuntu 等）** 的开源、零配置 Windows 游戏（侧重视觉小说、Galgame 与同人 RPG）扫描与启动器。
+**ButterRunner** 是一款面向 **Linux 桌面与掌机（Steam Deck / Bazzite / Arch / Fedora / Ubuntu 等）** 的开源 Windows 游戏启动器，重点面向视觉小说、Galgame 与同人 RPG。
 
-它不重新造兼容层，而是调用成熟开源组件（`umu-launcher`、`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py`），把原本繁琐的手动配置流程简化为导入即玩。
+它不重新造兼容层，而是调用 `umu-launcher`、`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py` 等成熟开源组件，把防乱码解压、缺字修复、MTool 伴随启动、Wayland 屏幕翻译和存档备份放进一个便携的桌面应用里。
 
-> 本软件永久免费开源（**GNU AGPL-3.0**），完整条款见 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE)。
-
----
-
-## 当前进度与核心特性
-
-### 核心特性（v0.1.0 · 阶段 1～4 已完成）
-- **防乱码压缩包导入**：支持 `zip / 7z / 7z-zstd / rar / rar5` 与分卷首卷（`.001`、`.part1`）导入；自动探测 `Shift-JIS (CP932)`、`GBK`、`GB18030`、`UTF-8` 文件名编码，支持解压前预览与手动切换编码，内置常用密码本与报错折叠详情。
-- **自动扫描与引擎识别**：基于开放 JSON 配方库（`recipes/*.json`）与 PE 文件头分析，识别 Kirikiri2/Z、RPG Maker 全系列、Ren'Py、Unity、Unreal、Wolf RPG、Tyrano、Artemis / BGI / Siglus 及通用 Windows 游戏，自动过滤干扰程序。
-- **运行时管家**：按需从官方公开源下载 `umu-launcher`、`GE-Proton`、开源中日文字体（`Noto Sans CJK`）、轻量原生引擎（`NW.js`、`EasyRPG`、`Ren'Py SDK`）以及翻译/OCR 组件（`llama-server`、`Qwen2.5 GGUF`、`ONNX Runtime`、`NLLB-200`、`RapidOCR`）。
-- **轻量原生直跑与 MTool 适配**：无汉化外挂时可切换原生引擎直跑；检测到内置 MTool 或 `TrsData.bin` / `ManualTransFile.json` 时自动保护汉化不误切；支持“游戏目录内置 MTool（自动识别或手动指定）”优先启动，并保留可选的外置伴随工具槽位与离线翻译文件 AI 批量补翻。
-- **Wayland 原生 AI 屏幕翻译器**：通过 `XDG Desktop Portal ScreenCast + PipeWire` 合规捕获单个游戏窗口（严禁全屏截图工具），默认**快捷键手动触发**省 Token，支持固定双框 ROI 与**临时局部框选快译**（含日语零基础“文档解释”：假名罗马音、五十音序位与解谜线索说明）。内置三路线自由切换：OpenAI 兼容接口（云端 / 本机 AIHub）、托管本地迷你大模型（`llama-server` + GGUF）、纯 CPU 离线 ONNX 极速机翻（`NLLB-200`），配合剧情滑动记忆、可锁定人名词典、剪贴板监听与透明置顶字幕浮窗。
-- **存档与翻译记忆备份恢复**：自动发现游戏存档目录，支持一键导出 `.brbackup.zip`（含存档、人名词典、可选历史记录与 ROI 配置，不含 API Key），恢复前自动留存 `pre-restore` 回滚备份并保护已锁定译名。
-- **自动便携模式（兼容 AppImageDesk）**：见下方说明。
+> 本软件永久免费开源（**GNU AGPL-3.0**），官方唯一仓库：`https://github.com/LLKAsBC/ButterRunner`。如果你在非官方渠道付费购得本软件，请申请退款并从官方仓库获取免费版本。
 
 ---
 
-## 自动便携模式（对接 AppImageDesk）
+## 核心功能
 
-ButterRunner 默认按以下优先级定位数据目录（包括 SQLite、运行时、沙盒与 WebView 缓存），不往用户主目录散落数据：
+- **防乱码压缩包导入**：支持 `zip / 7z / 7z-zstd / rar / rar5` 与分卷首卷（`.001`、`.part1`、`.part01`）。自动探测 `Shift-JIS (CP932)`、`GBK`、`GB18030`、`UTF-8` 文件名编码，解压前可预览并手动切换编码；内置常用解压密码本，报错信息折叠展示。
+- **自动扫描与引擎识别**：基于开放 JSON 配方库（`recipes/*.json`）与 PE 文件头分析，识别 Kirikiri2/Z、RPG Maker 全系列、Ren'Py、Unity、Unreal、Wolf RPG、Tyrano、Artemis / BGI / Siglus 及通用 Windows 游戏，自动过滤卸载程序和辅助工具。
+- **零配置运行时管家**：按需从官方公开源下载 `umu-launcher`、`GE-Proton`、开源中日文字体（`Noto Sans CJK`）、轻量原生引擎（`NW.js`、`EasyRPG`、`Ren'Py SDK`）以及翻译与 OCR 组件（`llama-server`、`Qwen2.5 GGUF`、`ONNX Runtime`、`NLLB-200`、`RapidOCR`），支持代理配置与哈希校验。
+- **轻量原生直跑与 MTool 适配**：无汉化外挂时可切换原生引擎直跑；检测到内置 MTool 或 `TrsData.bin` / `ManualTransFile.json` 时自动保护汉化不误切。游戏详情页优先支持游戏目录内置 MTool（自动识别或手动指定），同时保留外置伴随工具槽位与离线翻译文件 AI 批量补翻。
+- **Wayland 原生 AI 屏幕翻译器**：通过系统 `XDG Desktop Portal ScreenCast + PipeWire` 授权捕获单个游戏窗口（不调用全屏截图工具）。默认**快捷键手动触发**，平时不耗 Token；支持固定双框 ROI 与**临时局部框选快译**（遇到孤立假名如 `あ/い/う` 或解谜海报时提供罗马音、五十音位与线索说明）。内置三路线自由切换：
+  1. **OpenAI 兼容接口**：对接 DeepSeek / Gemini / 中转站，或本机 Ollama / llama.cpp 服务；
+  2. **托管本地迷你大模型**：`llama-server` + GGUF，可选强制纯 CPU（0 显存）；
+  3. **纯 CPU 离线 ONNX 极速机翻**：`NLLB-200` 量化模型直译（0 显存），自动保留词典人名与五十音假名速查。
+- **存档与翻译记忆备份**：自动定位游戏存档，支持导出 `.brbackup.zip`（含存档、人名词典、可选历史记录与识别框配置，不含 API Key）。恢复前先预览清单并自动留存 `pre-restore` 回滚备份，不会覆盖已锁定的译名。
+- **默认自动便携（兼容 AppImageDesk）**：所有配置、数据库、运行时、沙盒与 WebView 缓存均收拢在便携目录内，不往主目录散落文件。
 
-1. `--root <目录>`（命令行显式指定）
-2. 环境变量 `BUTTER_RUNNER_PORTABLE_DIR`（绝对路径）
-3. **AppImage 自动便携**：
-   - 若同级目录存在 `appimagedesk.app.json` 或 `XDG_DATA_HOME` 已指向同级 `data/`（被 AppImageDesk 托管），直接复用该目录下的 `config/ data/ cache/ state/`，不套娃。
-   - 若独立裸跑 AppImage，自动在同级目录创建同名文件夹 `ButterRunner/`，内部布局同样为 `config/ data/ cache/ state/`，后续被 AppImageDesk 整理时可无缝衔接。
-4. 开发调试模式：落在仓库 `.devdata/ButterRunner/`。
-5. 非 AppImage 发行二进制（无便携参数时）：回退标准 XDG 目录（`~/.config/ButterRunner`、`~/.local/share/ButterRunner`、`~/.cache/ButterRunner`、`~/.local/state/ButterRunner`）。
+---
 
-> 若便携目录不可写，程序会明确报错退出，不会静默回落到主目录。
+## 简明使用教程
+
+### 第 1 步：下载与便携启动
+从 **[Releases](https://github.com/LLKAsBC/ButterRunner/releases)** 下载 `ButterRunner_1.0.0_amd64.AppImage`（可同时下载 `.sha256` 校验完整性）：
+
+```bash
+chmod +x ButterRunner_1.0.0_amd64.AppImage
+./ButterRunner_1.0.0_amd64.AppImage
+```
+
+数据目录自动按以下优先级决定（无需手动配置）：
+1. 命令行 `--root <目录>` 或环境变量 `BUTTER_RUNNER_PORTABLE_DIR`；
+2. 若使用 **AppImageDesk** 整理（同级存在 `appimagedesk.app.json` 或 `XDG_DATA_HOME` 已指向同级 `data/`），直接复用该目录的 `config/ data/ cache/ state/`，不会套娃；
+3. 独立裸跑 AppImage 时，自动在同级目录创建同名文件夹 `ButterRunner/`，内部同样为 `config/ data/ cache/ state/`（其中 WebView 缓存放在 `data/webview/`）。
+
+> 如果便携目录没有写权限，程序会直接报错退出，不会静默写入主目录。
+
+### 第 2 步：导入压缩包或扫描游戏目录
+- 左侧进入 **「导入与扫描」**：
+  - **压缩包导入**：选择 `zip / 7z / rar` 或分卷第一卷（如 `.7z.001`、`.part1.rar`），先预览包内文件名；若出现乱码，在下拉框切换 `Shift-JIS` / `GBK` / `UTF-8` 后再解压。遇到加密包可先在 **「设置 → 常用解压密码本」** 添加常用密码，导入时会自动按命中次数尝试。
+  - **扫描已有目录**：选择存放游戏的目录，点击扫描即可自动识别引擎、主程序、日区/中区环境、封面图标与 MTool 特征。
+
+### 第 3 步：安装运行组件并启动游戏
+- 若网络访问 GitHub 缓慢，请先在 **「设置 → 网络代理」** 选择「自定义代理地址」（例如 `http://127.0.0.1:7897`）并保存。
+- 在 **「游戏库」** 点开任意游戏，点击 **「启动游戏」**；首次启动若缺少 `umu-launcher`、`GE-Proton` 或 `Noto Sans CJK` 字体，会弹出提示窗，点击 **「一键下载并启动」** 即可自动拉取校验并运行（也可以随时切到 **「运行时管家」** 查看详细进度或按需下载其他引擎）。
+- 默认使用共享沙盒（日区 / 中区），节省硬盘空间。如果某款游戏需要单独安装 VC++ 或影音解码器，可展开详情页底部的 **「高级设置」**，切换到独立沙盒后再执行 `winetricks`。
+
+### 第 4 步：使用 MTool 与轻量原生直跑
+- **汉化整合包（带内置 MTool）**：在游戏详情页的 **「MTool 与汉化管理」** 中，游戏目录内置 MTool 排在第一位。若程序改过名字未自动识别，点击 **「手动指定目录内 MTool」** 选择文件夹里的 `.exe` 即可，支持勾选默认启动时同沙盒伴随启动。
+- **外置公用工具（可选）**：仅当游戏目录内没有内置工具、想共用你自备的 MTool / LunaTranslator 时，才需要到 **「设置 → 外部汉化工具」** 添加路径。
+- **原生直跑（无汉化外挂时推荐）**：RPG Maker MV/MZ、2000/2003、XP/VX/VXAce、Ren'Py 游戏在详情页可切换对应 Linux 原生引擎（`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py`），启动更快更省电。若游戏含汉化补丁，切换时会弹出保护提醒，防止汉化失效。
+- **离线翻译文件**：若游戏目录含 `ManualTransFile.json` 或 `TrsData.bin`，可在详情页备份/恢复，或使用 AI 批量补翻未完成条目（翻前自动备份，保留 `MTool_Meta_DO_NOT_REMOVE` 元数据键）。
+
+### 第 5 步：使用 Wayland AI 屏幕翻译器
+1. **选择翻译引擎**（前往 **「设置 → AI 翻译引擎」**）：
+   - **路线 C · OpenAI 兼容接口**：填入云端 API（DeepSeek / Gemini / OpenAI / 中转站）或本机服务（Ollama / llama.cpp）的 Base URL、模型名与 API Key（密钥优先存入系统钥匙串，无桌面钥匙串时回退为 `0600` 权限本地文件，绝不写入日志）。
+   - **路线 A · 托管本地迷你大模型**：到 **「运行时管家」** 下载 `llama-server`（推荐纯 CPU 版，0 显存）和迷你 GGUF 模型（也可在设置页直接选硬盘已有的 `.gguf` 文件），勾选强制纯 CPU 即可离线运行，不与 3D 游戏抢显存。
+   - **路线 B · 纯 CPU 离线 ONNX 极速机翻**：到 **「运行时管家」** 下载 `ONNX Runtime` 与 `NLLB-200` 离线模型包，0 显存直译，配合词典人名占位符与五十音速查。
+2. **授权窗口与框选识别区域**：
+   - 屏幕识别同样依赖 `ONNX Runtime` 与 **「运行时管家」** 中的 `RapidOCR 日语 PP-OCRv4`（约 15 MB）；也可在局部快译时勾选交给视觉大模型直接识图。
+   - 在游戏详情页点击 **「授权捕获游戏窗口」**，在系统弹窗中选择单个游戏窗口。
+   - 点击 **「配置识别区域」**，拖出 **「台词框（必选）」** 与 **「说话人框（可选）」** 并保存（按窗口比例记录，缩放或全屏不偏移）。
+3. **日常省 Token 翻译与局部快译**：
+   - 点击 **「打开透明字幕浮窗」**，可调节字号、背景暗度、双语对照、文档解释与鼠标穿透。
+   - 默认模式为 **快捷键手动触发**（`Ctrl+Shift+T` 翻译当前台词、`Ctrl+Shift+S` 打开局部快译；若桌面环境未允许全局快捷键，可直接点浮窗按钮触发）。
+   - 遇到海报、黑板、菜单或单独的假名（如 `あ / い / う`），点 **「局部快译」** 临时拖框，不会覆盖固定台词框，也不混入正常剧情记忆，并在译文下方展示罗马音、五十音位与解谜线索说明。
+   - 在浮窗或详情页的 **「人名与词典」** 面板里手动修改并锁定的译名，后续不会被 AI 覆盖。如果游戏配合了文本 Hook 工具复制到剪贴板，也可以直接开启 **「剪贴板监听」**。
+
+### 第 6 步：备份与恢复存档及翻译记忆
+- 在游戏详情页的 **「存档与翻译记忆备份」** 卡片中，可查看自动发现的存档目录（也可手动补充）。
+- 点击 **「导出备份包」** 生成 `.brbackup.zip`（保存在便携目录的 `data/backups/` 下，不含 API Key 与游戏本体）。
+- 更换设备或回档时点击 **「从备份包恢复」**，先预览清单再确认；恢复前会自动保留一份 `pre-restore` 回滚备份，且不会覆盖你已锁定的词典译名。
+
+---
+
+## 常见问题
+
+- **启动游戏提示找不到 Python `encodings` 或运行时报错怎么办？**
+  ButterRunner 已在启动子进程前自动清理 AppImage 注入的 `PYTHONHOME`、`PYTHONPATH` 等环境变量。若仍报错，请打开详情页底部「运行日志与排查」查看日志末行。
+- **为什么某些游戏首次启动会拉取 Steam Linux Runtime？**
+  使用 `GE-Proton` 时，底层调度器 `umu-launcher` 首次运行会自动准备开源的 Steam Linux Runtime 容器（只需一次，之后复用）。
+- **Wayland 下「鼠标点击穿透」没有生效？**
+  不同桌面合成器对穿透的支持程度不同；若不支持，程序会给出温和提示并保留普通悬浮模式，不影响拖动与使用。
+- **从旧版默认目录升级到便携模式怎么办？**
+  如果便携库尚未创建且本机 `~/.local/share/butter-runner/butter.db` 存在旧数据，设置页会显示提醒并提供「打开旧目录」按钮；关闭软件后手动把需要的文件复制到当前便携目录的 `data/` 下即可（程序不会擅自搬动你的旧文件）。
 
 ---
 
@@ -42,14 +96,15 @@ ButterRunner 默认按以下优先级定位数据目录（包括 SQLite、运行
 ### 环境要求
 - Node.js 20+（`npm`）
 - Rust 稳定版工具链
-- Tauri v2 系统依赖（`webkit2gtk-4.1`、`gtk+-3.0` 等）
+- 系统开发依赖：`webkit2gtk-4.1`、`gtk+-3.0`、`pipewire-devel` 等
 - Bazzite 等不可变系统建议使用本地 `distrobox` 容器（如 `tauri-dev`）
 
 ### 常用命令
 ```bash
 npm install
-./scripts/dev-linux.sh       # 隔离开发模式（数据落 .devdata/ButterRunner/）
-./scripts/build-linux.sh     # 本地构建 AppImage 并生成 .sha256 校验文件
+python3 scripts/validate-recipes.py   # 校验引擎配方库
+./scripts/dev-linux.sh                # 隔离开发模式（数据落 .devdata/ButterRunner/）
+./scripts/build-linux.sh              # 本地构建 AppImage 并生成 .sha256 校验文件
 ```
 
 如需走本地代理下载依赖：
@@ -63,7 +118,7 @@ HTTPS_PROXY=http://127.0.0.1:7897 HTTP_PROXY=http://127.0.0.1:7897 ./scripts/bui
 
 ## 待补美术素材清单
 
-- `src-tauri/icons/`：当前为极简占位图标。正式图标（建议 `1024×1024` PNG）就绪后，可执行以下命令一键生成：
+- `src-tauri/icons/`：当前为极简占位图标。正式图标（建议 `1024×1024` PNG）就绪后，可执行以下命令一键生成各尺寸图标：
   ```bash
   npx tauri icon /path/to/butter-runner-icon.png
   ```
@@ -72,15 +127,12 @@ HTTPS_PROXY=http://127.0.0.1:7897 HTTP_PROXY=http://127.0.0.1:7897 ./scripts/bui
 
 ## 开源协议与合规声明
 
-- 主程序遵循 **GNU Affero General Public License v3.0（[LICENSE](./LICENSE)）**，完整商标与零版权资源声明见 [NOTICE](./NOTICE)。
+- 主程序遵循 **GNU Affero General Public License v3.0（[LICENSE](./LICENSE)）**，反倒卖、商标与零版权资源声明见 [NOTICE](./NOTICE)，完整第三方依赖与按需下载组件许可清单见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
 - 仓库与 Release 不包含也不分发任何游戏文件、微软专有 DLL、商业字体、RPG Maker 官方 RTP 或闭源翻译软件本体。
-- 所有第三方开源运行时、字库与 OCR 模型均作为独立外部组件，由用户端从官方公开源按需下载并隔离调用。
+- 所有第三方开源运行时、字库与模型均由用户端从官方公开源按需下载并隔离调用。
 
-## 文档导航
+## 相关文档
 
-- [文档总索引与执行指南](docs/README.md)
-- [系统架构与数据结构设计](docs/ARCHITECTURE.md)
-- [阶段 1：核心闭环 MVP](docs/phases/PHASE-1-MVP.md)
-- [阶段 2：轻量原生引擎与 MTool 深度适配](docs/phases/PHASE-2-ENGINES-AND-MTOOL.md)
-- [阶段 3：内置带记忆与人名统一的 AI 屏幕翻译器](docs/phases/PHASE-3-AI-TRANSLATOR.md)
-- [阶段 4：存档托管、本地打包与开源发布](docs/phases/PHASE-4-PACKAGING-RELEASE.md)
+- [贡献指南（含新增引擎配方说明）](CONTRIBUTING.md)
+- [架构与数据结构说明](docs/ARCHITECTURE.md)
+- [开发文档总索引](docs/README.md)

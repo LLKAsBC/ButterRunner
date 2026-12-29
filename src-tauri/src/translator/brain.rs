@@ -102,7 +102,7 @@ pub fn build_translation_http_client(
         || base_url.contains("localhost")
         || base_url.contains("[::1]");
     let mut builder = Client::builder()
-        .user_agent("ButterRunner/0.1.0")
+        .user_agent("ButterRunner/1.0.0")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_millis(timeout_ms.clamp(3_000, 180_000)));
 

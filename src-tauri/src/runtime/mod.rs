@@ -21,7 +21,7 @@ use crate::db::{now_unix, AppSettings, Database, InstalledRuntime, ProxyMode};
 use crate::error::{AppError, AppResult};
 use crate::paths::AppPaths;
 
-const USER_AGENT: &str = "ButterRunner/0.1.0 (+https://github.com/ButterRunner)";
+const USER_AGENT: &str = "ButterRunner/1.0.0 (+https://github.com/LLKAsBC/ButterRunner)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteRuntimeInfo {

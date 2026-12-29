@@ -1,6 +1,6 @@
 [package]
 name = "butter-runner"
-version = "0.1.0"
+version = "1.0.0"
 description = "Linux-first zero-config Windows game & visual novel launcher powered by umu-launcher and GE-Proton"
 authors = ["ButterRunner Contributors"]
 license = "AGPL-3.0-only"
