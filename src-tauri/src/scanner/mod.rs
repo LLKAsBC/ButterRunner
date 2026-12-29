@@ -1,3 +1,4 @@
+pub mod cover;
 pub mod mtool;
 pub mod pe;
 pub mod recipes;
@@ -532,6 +533,7 @@ pub fn scan_and_persist(
     recursive: bool,
     builtin_recipes_dir: Option<&Path>,
     user_recipes_dir: Option<&Path>,
+    covers_dir: Option<&Path>,
 ) -> AppResult<ScanSummary> {
     if !root_path.is_dir() {
         return Err(AppError::NotFound(format!(
@@ -549,6 +551,18 @@ pub fn scan_and_persist(
 
     for input in discovered {
         let (record, is_new) = db.upsert_game(&input)?;
+        if record.cover_path.is_none() {
+            if let Some(cdir) = covers_dir {
+                if let Some(extracted) = crate::scanner::cover::extract_game_cover(
+                    cdir,
+                    &record.id,
+                    Path::new(&record.root_dir),
+                    Path::new(&record.exe_path),
+                ) {
+                    let _ = db.set_game_cover(&record.id, Some(&extracted));
+                }
+            }
+        }
         if is_new {
             newly_added += 1;
         } else {

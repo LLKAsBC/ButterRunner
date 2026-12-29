@@ -1,6 +1,16 @@
-import { useState, useMemo } from "react";
-import { Play, Square, Search, FolderPlus, ChevronRight, Languages, Clock, Cpu } from "lucide-react";
-import { GameSummary, formatPlayTime, localeLabel } from "../lib/api";
+import { useState, useEffect, useMemo } from "react";
+import {
+  Play,
+  Square,
+  Search,
+  FolderPlus,
+  ChevronRight,
+  Languages,
+  Clock,
+  Cpu,
+  Gamepad2,
+} from "lucide-react";
+import { api, GameSummary, formatPlayTime, localeLabel, runnerModeLabel } from "../lib/api";
 
 interface LibraryPageProps {
   games: GameSummary[];
@@ -9,6 +19,44 @@ interface LibraryPageProps {
   onLaunchGame: (gameId: string) => void;
   onStopGame: (gameId: string) => void;
   onGoImport: () => void;
+}
+
+function CoverThumb({ coverPath, title }: { coverPath: string | null; title: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!coverPath) {
+      setSrc(null);
+      return;
+    }
+    api
+      .getCoverDataUrl(coverPath)
+      .then((url) => {
+        if (active) setSrc(url);
+      })
+      .catch(() => {
+        if (active) setSrc(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [coverPath]);
+
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={title}
+        className="h-16 w-16 shrink-0 rounded-xl border border-slate-700/80 bg-slate-950 object-cover"
+      />
+    );
+  }
+  return (
+    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-950 text-slate-600">
+      <Gamepad2 className="h-7 w-7" />
+    </div>
+  );
 }
 
 export function LibraryPage({
@@ -21,7 +69,9 @@ export function LibraryPage({
 }: LibraryPageProps) {
   const [search, setSearch] = useState("");
   const [engineFilter, setEngineFilter] = useState("all");
-  const [locFilter, setLocFilter] = useState<"all" | "localized" | "raw">("all");
+  const [locFilter, setLocFilter] = useState("all");
+  const [runnerFilter, setRunnerFilter] = useState("all");
+  const [tagFilter, setTagFilter] = useState("all");
 
   const engines = useMemo(() => {
     const map = new Map<string, string>();
@@ -31,20 +81,39 @@ export function LibraryPage({
     return Array.from(map.entries());
   }, [games]);
 
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of games) {
+      for (const t of g.tags) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
+    return Array.from(set).sort();
+  }, [games]);
+
   const filtered = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return games.filter((g) => {
       if (kw) {
-        const hay = `${g.title} ${g.engine_label} ${g.root_dir}`.toLowerCase();
+        const hay = `${g.title} ${g.engine_label} ${g.root_dir} ${g.tags.join(" ")}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       if (engineFilter !== "all" && g.engine_id !== engineFilter) return false;
-      const hasLoc = g.has_embedded_mtool || g.has_trs_data_bin || g.has_manual_trans;
-      if (locFilter === "localized" && !hasLoc) return false;
-      if (locFilter === "raw" && hasLoc) return false;
+      if (runnerFilter === "proton" && g.runner_mode !== "proton") return false;
+      if (runnerFilter === "native" && g.runner_mode === "proton") return false;
+      if (locFilter === "embedded_mtool" && !g.has_embedded_mtool) return false;
+      if (locFilter === "trs_data_bin" && !g.has_trs_data_bin) return false;
+      if (locFilter === "manual_trans" && !g.has_manual_trans) return false;
+      if (
+        locFilter === "none" &&
+        (g.has_embedded_mtool || g.has_trs_data_bin || g.has_manual_trans)
+      ) {
+        return false;
+      }
+      if (tagFilter !== "all" && !g.tags.includes(tagFilter)) return false;
       return true;
     });
-  }, [games, search, engineFilter, locFilter]);
+  }, [games, search, engineFilter, locFilter, runnerFilter, tagFilter]);
 
   return (
     <div className="space-y-6">
@@ -68,17 +137,17 @@ export function LibraryPage({
 
       {/* Filters */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-        <div className="relative md:col-span-6">
+        <div className="relative md:col-span-4">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索游戏标题、引擎或路径…"
+            placeholder="搜索标题、引擎、标签或路径…"
             className="w-full rounded-lg border border-slate-700 bg-slate-900 py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 focus:border-butter-500 focus:outline-none"
           />
         </div>
-        <div className="md:col-span-3">
+        <div className="md:col-span-2">
           <select
             value={engineFilter}
             onChange={(e) => setEngineFilter(e.target.value)}
@@ -92,15 +161,42 @@ export function LibraryPage({
             ))}
           </select>
         </div>
-        <div className="md:col-span-3">
+        <div className="md:col-span-2">
           <select
             value={locFilter}
-            onChange={(e) => setLocFilter(e.target.value as "all" | "localized" | "raw")}
+            onChange={(e) => setLocFilter(e.target.value)}
             className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-butter-500 focus:outline-none"
           >
             <option value="all">全部汉化状态</option>
-            <option value="localized">检测到汉化组件</option>
-            <option value="raw">未检测到外置汉化</option>
+            <option value="embedded_mtool">内置 MTool</option>
+            <option value="trs_data_bin">含 TrsData.bin</option>
+            <option value="manual_trans">含 ManualTransFile</option>
+            <option value="none">未检测到汉化</option>
+          </select>
+        </div>
+        <div className="md:col-span-2">
+          <select
+            value={runnerFilter}
+            onChange={(e) => setRunnerFilter(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-butter-500 focus:outline-none"
+          >
+            <option value="all">全部运行方式</option>
+            <option value="proton">GE-Proton</option>
+            <option value="native">Linux 原生直跑</option>
+          </select>
+        </div>
+        <div className="md:col-span-2">
+          <select
+            value={tagFilter}
+            onChange={(e) => setTagFilter(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-butter-500 focus:outline-none"
+          >
+            <option value="all">全部标签</option>
+            {allTags.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
           </select>
         </div>
       </div>
@@ -113,7 +209,7 @@ export function LibraryPage({
           </div>
           <h2 className="mt-4 text-lg font-medium text-slate-100">还没有收录任何游戏</h2>
           <p className="mt-2 max-w-md text-sm text-slate-400">
-            点击下方按钮导入压缩包（自动防乱码解压）或扫描已有游戏目录，ButterRunner 会自动识别引擎并配置共享沙盒。
+            点击下方按钮导入压缩包（自动防乱码解压）或扫描已有游戏目录，ButterRunner 会自动识别引擎、提取图标并配置共享沙盒。
           </p>
           <button
             type="button"
@@ -140,7 +236,8 @@ export function LibraryPage({
                 key={game.id}
                 className="group flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-4 transition hover:border-slate-600"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3.5">
+                  <CoverThumb coverPath={game.cover_path} title={game.title} />
                   <button
                     type="button"
                     onClick={() => onSelectGame(game.id)}
@@ -156,27 +253,39 @@ export function LibraryPage({
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 truncate text-xs text-slate-500">{game.root_dir}</p>
+                    <p className="mt-0.5 truncate text-xs text-slate-500">{game.root_dir}</p>
 
-                    <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-slate-300">
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 text-xs">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-0.5 text-slate-300">
                         <Cpu className="h-3 w-3 text-slate-400" />
                         {game.engine_label}
                       </span>
-                      <span className="rounded-md bg-slate-800 px-2 py-1 text-slate-300">
+                      <span
+                        className={`rounded-md px-2 py-0.5 ${
+                          game.runner_mode === "proton"
+                            ? "bg-slate-800 text-slate-300"
+                            : "bg-sky-500/15 text-sky-300"
+                        }`}
+                      >
+                        {runnerModeLabel(game.runner_mode)}
+                      </span>
+                      <span className="rounded-md bg-slate-800 px-2 py-0.5 text-slate-400">
                         {localeLabel(game.detected_locale)}
                       </span>
-                      {game.pe_arch !== "unknown" && (
-                        <span className="rounded-md bg-slate-800 px-2 py-1 text-slate-400">
-                          {game.pe_arch}
-                        </span>
-                      )}
                       {hasLoc && (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-1 text-amber-300">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-amber-300">
                           <Languages className="h-3 w-3" />
-                          {game.has_embedded_mtool ? "检测到内置 MTool" : "检测到汉化文件"}
+                          {game.has_embedded_mtool ? "内置 MTool" : "离线汉化"}
                         </span>
                       )}
+                      {game.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md bg-violet-500/15 px-2 py-0.5 text-violet-300"
+                        >
+                          {tag}
+                        </span>
+                      ))}
                     </div>
                   </button>
                 </div>

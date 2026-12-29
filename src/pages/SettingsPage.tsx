@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { Save, FolderOpen, CheckCircle2, Globe } from "lucide-react";
-import { api, parseIpcError, AppSettings, AppPaths, ProxyMode } from "../lib/api";
+import { Save, FolderOpen, CheckCircle2, Globe, Languages, Trash2, Plus } from "lucide-react";
+import { api, parseIpcError, AppSettings, AppPaths, ProxyMode, MtoolProfile } from "../lib/api";
 
 interface SettingsPageProps {
   onSettingsSaved: (s: AppSettings) => void;
@@ -16,6 +16,22 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // External companion localization tools (MTool / LunaTranslator)
+  const [profiles, setProfiles] = useState<MtoolProfile[]>([]);
+  const [toolName, setToolName] = useState("");
+  const [toolKind, setToolKind] = useState<"mtool" | "lunatranslator" | "custom">("mtool");
+  const [toolExePath, setToolExePath] = useState("");
+  const [toolArgsText, setToolArgsText] = useState("");
+
+  async function refreshProfiles() {
+    try {
+      const list = await api.listMtoolProfiles();
+      setProfiles(list);
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
   useEffect(() => {
     Promise.all([api.getSettings(), api.getStoragePaths()])
       .then(([s, p]) => {
@@ -25,6 +41,7 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
         setPaths(p);
       })
       .catch((e) => setError(parseIpcError(e).message));
+    refreshProfiles();
   }, []);
 
   async function handleSave() {
@@ -51,12 +68,70 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
     }
   }
 
+  async function handlePickToolExe() {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "Windows 可执行文件", extensions: ["exe"] }],
+    });
+    if (typeof selected === "string" && selected) {
+      setToolExePath(selected);
+      if (!toolName.trim()) {
+        setToolName(
+          toolKind === "mtool"
+            ? "外置 MTool"
+            : toolKind === "lunatranslator"
+            ? "LunaTranslator"
+            : selected.split("/").pop() ?? "外部汉化工具"
+        );
+      }
+    }
+  }
+
+  async function handleAddProfile() {
+    if (!toolName.trim() || !toolExePath.trim()) {
+      setError("请填写工具名称并选择本地 .exe 文件路径。");
+      return;
+    }
+    setError(null);
+    try {
+      const args = toolArgsText
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await api.createMtoolProfile(toolName.trim(), toolKind, toolExePath.trim(), args, false);
+      setToolName("");
+      setToolExePath("");
+      setToolArgsText("");
+      await refreshProfiles();
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleSetDefaultProfile(id: string) {
+    try {
+      await api.setDefaultMtoolProfile(id);
+      await refreshProfiles();
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleDeleteProfile(id: string) {
+    try {
+      await api.deleteMtoolProfile(id);
+      await refreshProfiles();
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-slate-100">设置</h1>
         <p className="mt-1 text-sm text-slate-400">
-          配置组件下载网络代理、默认解压目录以及查看本地 XDG 数据存储位置。
+          配置组件下载网络代理、默认解压目录、外部汉化工具槽位以及查看本地 XDG 数据存储位置。
         </p>
       </div>
 
@@ -142,6 +217,120 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
         </div>
       </section>
 
+      {/* External MTool / LunaTranslator Profiles */}
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <div className="flex items-center gap-2">
+          <Languages className="h-5 w-5 text-butter-400" />
+          <h2 className="text-lg font-semibold text-slate-100">外部汉化工具（MTool / LunaTranslator）</h2>
+        </div>
+        <p className="text-xs text-slate-400">
+          登记你本机自备的闭源/外部翻译工具路径（ButterRunner 不下载也不分发任何闭源翻译器本体）。登记后，可在任意游戏详情页使用“启动并伴随汉化工具”，在同一 WINEPREFIX 沙盒内一起启动。
+        </p>
+
+        {profiles.length > 0 && (
+          <div className="space-y-2">
+            {profiles.map((prof) => (
+              <div
+                key={prof.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-100">{prof.name}</span>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                      {prof.tool_kind}
+                    </span>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
+                      {prof.pe_arch}
+                    </span>
+                    {prof.is_default && (
+                      <span className="rounded-full bg-butter-500/20 px-2 py-0.5 text-xs text-butter-300">
+                        默认工具
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 truncate font-mono text-xs text-slate-500">{prof.exe_path}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!prof.is_default && (
+                    <button
+                      type="button"
+                      onClick={() => handleSetDefaultProfile(prof.id)}
+                      className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      设为默认
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteProfile(prof.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <input
+              type="text"
+              value={toolName}
+              onChange={(e) => setToolName(e.target.value)}
+              placeholder="槽位名称，如 外置 MTool"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-butter-500 focus:outline-none"
+            />
+            <select
+              value={toolKind}
+              onChange={(e) =>
+                setToolKind(e.target.value as "mtool" | "lunatranslator" | "custom")
+              }
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-butter-500 focus:outline-none"
+            >
+              <option value="mtool">MTool</option>
+              <option value="lunatranslator">LunaTranslator</option>
+              <option value="custom">其他自定义工具</option>
+            </select>
+            <input
+              type="text"
+              value={toolArgsText}
+              onChange={(e) => setToolArgsText(e.target.value)}
+              placeholder="默认参数（可选）"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-butter-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <input
+              type="text"
+              value={toolExePath}
+              onChange={(e) => setToolExePath(e.target.value)}
+              placeholder="工具可执行文件路径（例如 /home/.../Tool.exe）"
+              className="min-w-[240px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-butter-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handlePickToolExe}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              <FolderOpen className="h-4 w-4" />
+              <span>选择可执行文件</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAddProfile}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-butter-500 px-4 py-2 text-xs font-medium text-slate-950 hover:bg-butter-400"
+            >
+              <Plus className="h-4 w-4" />
+              <span>添加工具槽位</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* XDG Storage Paths */}
       {paths && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
@@ -152,7 +341,9 @@ export function SettingsPage({ onSettingsSaved }: SettingsPageProps) {
               { label: "数据库与数据目录", path: paths.data_dir },
               { label: "运行时目录", path: paths.runtimes_dir },
               { label: "开源字体目录", path: paths.fonts_dir },
-              { label: "共享沙盒（Prefixes）", path: paths.prefixes_dir },
+              { label: "封面缩略图目录", path: paths.covers_dir },
+              { label: "翻译文件备份目录", path: paths.backups_dir },
+              { label: "共享与独立沙盒（Prefixes）", path: paths.prefixes_dir },
               { label: "启动日志目录", path: paths.logs_dir },
               { label: "缓存目录", path: paths.cache_dir },
             ].map((row) => (

@@ -2,6 +2,7 @@ mod db;
 mod error;
 mod extractor;
 mod launcher;
+mod mtool;
 mod paths;
 mod runtime;
 mod scanner;
@@ -14,15 +15,29 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::db::{
-    AppSettings, AppSettingsPatch, Database, GameConfigPatch, GameFilter, GameRecord, GameSummary,
-    InstalledRuntime, PrefixRecord,
+    AppSettings, AppSettingsPatch, CreateMtoolProfileInput, Database, GameConfigPatch, GameFilter,
+    GameRecord, GameSummary, InstalledRuntime, MtoolProfile, PrefixRecord,
 };
 use crate::error::{AppError, AppResult};
-use crate::extractor::{extract_archive as do_extract, preview_archive as do_preview, ArchivePreview, ExtractResult};
-use crate::launcher::{list_logs_for_game, GameLauncher, LaunchHandle};
+use crate::extractor::{
+    extract_archive as do_extract, preview_archive as do_preview, ArchivePreview, ExtractResult,
+};
+use crate::launcher::native::{check_runner_mode_change, find_bundled_renpy_sh, RunnerSwitchCheck};
+use crate::launcher::prefix::ensure_prefix_and_link_fonts;
+use crate::launcher::{list_logs_for_game, GameLauncher, LaunchHandle, LaunchOptions};
+use crate::mtool::trans_files::{
+    backup_translation_files as do_backup_trans, inspect_translation_files,
+    list_translation_backups as do_list_backups, restore_translation_backup as do_restore_trans,
+    TranslationBackupEntry, TranslationFilesStatus,
+};
+use crate::mtool::{inspect_unity_bepinex, linux_to_wine_path, UnityPluginStatus};
 use crate::paths::AppPaths;
 use crate::runtime::{RemoteRuntimeInfo, RuntimeManager};
+use crate::scanner::cover::{
+    extract_game_cover as do_extract_cover, read_cover_data_url, set_custom_cover,
+};
 use crate::scanner::mtool::detect_mtool_and_translation_files;
+use crate::scanner::pe::inspect_pe_file;
 use crate::scanner::recipes::{find_builtin_recipes_dir, find_recipe_by_id, load_recipes};
 use crate::scanner::{list_exe_candidates, scan_and_persist, ExeCandidate, ScanSummary};
 
@@ -40,9 +55,26 @@ struct GameDetail {
     exe_candidates: Vec<ExeCandidate>,
     recipe_tips: String,
     recipe_env: BTreeMap<String, String>,
+    optional_winetricks: Vec<String>,
+    available_native_runner: Option<String>,
+    mtool_incompatible_native: bool,
+    has_bundled_renpy_sh: bool,
     prefixes: Vec<PrefixRecord>,
+    mtool_profiles: Vec<MtoolProfile>,
+    embedded_mtool_arch: Option<String>,
+    game_wine_path: String,
+    unity_bepinex: UnityPluginStatus,
+    translation_files: TranslationFilesStatus,
+    translation_backups: Vec<TranslationBackupEntry>,
     is_running: bool,
     log_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct RunnerModeChangeResult {
+    applied: bool,
+    check: RunnerSwitchCheck,
+    detail: Option<GameDetail>,
 }
 
 #[tauri::command]
@@ -79,8 +111,16 @@ async fn scan_directory(
     let db = state.db.clone();
     let builtin = state.builtin_recipes_dir.clone();
     let user_dir = state.paths.user_recipes_dir.clone();
+    let covers_dir = state.paths.covers_dir.clone();
     tokio::task::spawn_blocking(move || {
-        scan_and_persist(&db, Path::new(&root_path), recursive, builtin.as_deref(), Some(&user_dir))
+        scan_and_persist(
+            &db,
+            Path::new(&root_path),
+            recursive,
+            builtin.as_deref(),
+            Some(&user_dir),
+            Some(&covers_dir),
+        )
     })
     .await
     .map_err(|e| AppError::Other(format!("扫描线程异常: {}", e)))?
@@ -108,20 +148,57 @@ fn build_game_detail(state: &AppState, game_id: &str) -> AppResult<GameDetail> {
     let recipe_opt = find_recipe_by_id(&recipes, &game.engine_id)
         .or_else(|| find_recipe_by_id(&recipes, "generic_win"));
 
-    let (exe_candidates, recipe_tips, recipe_env) = if let Some(r) = recipe_opt {
-        let root = Path::new(&game.root_dir);
+    let root = Path::new(&game.root_dir);
+    let (
+        exe_candidates,
+        recipe_tips,
+        recipe_env,
+        optional_winetricks,
+        available_native_runner,
+        mtool_incompatible_native,
+    ) = if let Some(r) = recipe_opt {
         let cands = if root.is_dir() {
             let mtool = detect_mtool_and_translation_files(root);
             list_exe_candidates(root, r, &mtool.excluded_exes)
         } else {
             Vec::new()
         };
-        (cands, r.proton_preset.tips.clone(), r.proton_preset.env.clone())
+        (
+            cands,
+            r.proton_preset.tips.clone(),
+            r.proton_preset.env.clone(),
+            r.proton_preset.optional_winetricks.clone(),
+            r.native_runner.clone(),
+            r.mtool_incompatible_native,
+        )
     } else {
-        (Vec::new(), String::new(), BTreeMap::new())
+        (Vec::new(), String::new(), BTreeMap::new(), Vec::new(), None, false)
     };
 
+    let embedded_mtool_arch = game
+        .embedded_mtool_exe
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.is_file())
+        .map(|p| inspect_pe_file(p).arch);
+
+    let unity_bepinex = if game.engine_id == "unity" && root.is_dir() {
+        inspect_unity_bepinex(root)
+    } else {
+        UnityPluginStatus::default()
+    };
+
+    let translation_files = if root.is_dir() {
+        inspect_translation_files(root)
+    } else {
+        TranslationFilesStatus::default()
+    };
+    let translation_backups = do_list_backups(&state.paths.backups_dir, game_id);
+    let has_bundled_renpy_sh = game.engine_id == "renpy" && find_bundled_renpy_sh(root).is_some();
+
     let prefixes = state.db.list_prefixes()?;
+    let mtool_profiles = state.db.list_mtool_profiles()?;
+    let game_wine_path = linux_to_wine_path(Path::new(&game.exe_path));
     let is_running = state.launcher.is_running(game_id);
     let log_files = list_logs_for_game(&state.paths.logs_dir, game_id);
 
@@ -130,7 +207,17 @@ fn build_game_detail(state: &AppState, game_id: &str) -> AppResult<GameDetail> {
         exe_candidates,
         recipe_tips,
         recipe_env,
+        optional_winetricks,
+        available_native_runner,
+        mtool_incompatible_native,
+        has_bundled_renpy_sh,
         prefixes,
+        mtool_profiles,
+        embedded_mtool_arch,
+        game_wine_path,
+        unity_bepinex,
+        translation_files,
+        translation_backups,
         is_running,
         log_files,
     })
@@ -144,6 +231,118 @@ fn update_game_config(
 ) -> AppResult<GameDetail> {
     state.db.update_game_config(&game_id, &patch)?;
     build_game_detail(&state, &game_id)
+}
+
+#[tauri::command]
+fn set_game_runner_mode(
+    state: State<'_, AppState>,
+    game_id: String,
+    runner_mode: String,
+    confirmed: bool,
+) -> AppResult<RunnerModeChangeResult> {
+    let valid = ["proton", "native_nwjs", "native_easyrpg", "native_mkxp_z", "native_renpy"];
+    if !valid.contains(&runner_mode.as_str()) {
+        return Err(AppError::InvalidInput(format!("不支持的运行模式: {}", runner_mode)));
+    }
+    let game = state
+        .db
+        .get_game_by_id(&game_id)?
+        .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", game_id)))?;
+    let recipes = load_recipes(
+        state.builtin_recipes_dir.as_deref(),
+        Some(&state.paths.user_recipes_dir),
+    )?;
+    let recipe_opt = find_recipe_by_id(&recipes, &game.engine_id);
+    let check = check_runner_mode_change(&game, recipe_opt, &runner_mode);
+
+    if check.requires_confirmation && !confirmed {
+        return Ok(RunnerModeChangeResult {
+            applied: false,
+            check,
+            detail: None,
+        });
+    }
+
+    state.db.set_game_runner_mode(&game_id, &runner_mode)?;
+    let detail = build_game_detail(&state, &game_id)?;
+    Ok(RunnerModeChangeResult {
+        applied: true,
+        check,
+        detail: Some(detail),
+    })
+}
+
+#[tauri::command]
+fn switch_to_dedicated_prefix(state: State<'_, AppState>, game_id: String) -> AppResult<GameDetail> {
+    let game = state
+        .db
+        .get_game_by_id(&game_id)?
+        .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", game_id)))?;
+    let pfx_dir = state.paths.prefixes_dir.join(format!("game-{}", game.id));
+    let _ = ensure_prefix_and_link_fonts(&pfx_dir, &state.paths.fonts_dir)?;
+    let pfx = state.db.create_dedicated_prefix(
+        &game.id,
+        &game.title,
+        &game.detected_locale,
+        &pfx_dir.to_string_lossy(),
+    )?;
+    let _ = state.db.mark_prefix_fonts_linked(&pfx.id, true);
+    state.db.update_game_config(
+        &game.id,
+        &GameConfigPatch {
+            prefix_id: Some(pfx.id),
+            ..Default::default()
+        },
+    )?;
+    build_game_detail(&state, &game_id)
+}
+
+#[tauri::command]
+async fn run_winetricks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    verbs: Vec<String>,
+) -> AppResult<Vec<String>> {
+    state
+        .launcher
+        .run_winetricks(&app, &state.paths, &state.db, &game_id, &verbs)
+        .await
+}
+
+#[tauri::command]
+fn set_game_cover(
+    state: State<'_, AppState>,
+    game_id: String,
+    image_path: String,
+) -> AppResult<GameDetail> {
+    let saved = set_custom_cover(&state.paths.covers_dir, &game_id, Path::new(&image_path))?;
+    state.db.set_game_cover(&game_id, Some(&saved))?;
+    build_game_detail(&state, &game_id)
+}
+
+#[tauri::command]
+fn extract_game_cover(state: State<'_, AppState>, game_id: String) -> AppResult<GameDetail> {
+    let game = state
+        .db
+        .get_game_by_id(&game_id)?
+        .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", game_id)))?;
+    let extracted = do_extract_cover(
+        &state.paths.covers_dir,
+        &game.id,
+        Path::new(&game.root_dir),
+        Path::new(&game.exe_path),
+    );
+    if extracted.is_none() {
+        return Err(AppError::NotFound("未能在游戏目录或主程序中找到可用封面/图标".into()));
+    }
+    state.db.set_game_cover(&game_id, extracted.as_deref())?;
+    build_game_detail(&state, &game_id)
+}
+
+#[tauri::command]
+fn get_cover_data_url(state: State<'_, AppState>, cover_path: String) -> AppResult<String> {
+    read_cover_data_url(&state.paths.covers_dir, Path::new(&cover_path))
 }
 
 #[tauri::command]
@@ -162,13 +361,13 @@ fn list_game_logs(state: State<'_, AppState>, game_id: String) -> Vec<String> {
 #[tauri::command]
 fn read_log_file(state: State<'_, AppState>, log_path: String) -> AppResult<String> {
     let target = PathBuf::from(&log_path);
-    let canon_logs = fs::canonicalize(&state.paths.logs_dir).unwrap_or_else(|_| state.paths.logs_dir.clone());
+    let canon_logs =
+        fs::canonicalize(&state.paths.logs_dir).unwrap_or_else(|_| state.paths.logs_dir.clone());
     let canon_target = fs::canonicalize(&target)?;
     if !canon_target.starts_with(&canon_logs) {
         return Err(AppError::SecurityViolation("只允许读取 ButterRunner 日志目录内的文件".into()));
     }
     let content = fs::read_to_string(&canon_target)?;
-    // Cap returned size for responsive UI
     if content.len() > 256 * 1024 {
         Ok(content[content.len() - 256 * 1024..].to_string())
     } else {
@@ -199,6 +398,19 @@ async fn install_runtime(
 }
 
 #[tauri::command]
+fn register_local_runtime(
+    state: State<'_, AppState>,
+    kind: String,
+    name: String,
+    version: String,
+    path: String,
+) -> AppResult<InstalledRuntime> {
+    state
+        .runtime_mgr
+        .register_local_runtime(&state.db, &kind, &name, &version, &path)
+}
+
+#[tauri::command]
 fn set_default_runtime(state: State<'_, AppState>, runtime_id: String) -> AppResult<()> {
     state.db.set_default_runtime(&runtime_id)
 }
@@ -210,11 +422,113 @@ fn uninstall_runtime(state: State<'_, AppState>, runtime_id: String) -> AppResul
         .uninstall_runtime(&state.paths, &state.db, &runtime_id)
 }
 
+// --- MTool / External Profiles & Translation Files ---
+
+#[tauri::command]
+fn list_mtool_profiles(state: State<'_, AppState>) -> AppResult<Vec<MtoolProfile>> {
+    state.db.list_mtool_profiles()
+}
+
+#[tauri::command]
+fn create_mtool_profile(
+    state: State<'_, AppState>,
+    name: String,
+    tool_kind: String,
+    exe_path: String,
+    default_args: Vec<String>,
+    is_default: bool,
+) -> AppResult<MtoolProfile> {
+    let p = Path::new(exe_path.trim());
+    if !p.is_file() {
+        return Err(AppError::NotFound(format!("工具文件不存在: {}", exe_path)));
+    }
+    let pe_arch = inspect_pe_file(p).arch;
+    state.db.create_mtool_profile(&CreateMtoolProfileInput {
+        name,
+        tool_kind,
+        exe_path,
+        pe_arch,
+        default_args,
+        is_default,
+    })
+}
+
+#[tauri::command]
+fn delete_mtool_profile(state: State<'_, AppState>, profile_id: String) -> AppResult<()> {
+    state.db.delete_mtool_profile(&profile_id)
+}
+
+#[tauri::command]
+fn set_default_mtool_profile(state: State<'_, AppState>, profile_id: String) -> AppResult<()> {
+    state.db.set_default_mtool_profile(&profile_id)
+}
+
+#[tauri::command]
+fn get_translation_files_status(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<TranslationFilesStatus> {
+    let game = state
+        .db
+        .get_game_by_id(&game_id)?
+        .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", game_id)))?;
+    Ok(inspect_translation_files(Path::new(&game.root_dir)))
+}
+
+#[tauri::command]
+fn backup_translation_files(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AppResult<TranslationBackupEntry> {
+    let game = state
+        .db
+        .get_game_by_id(&game_id)?
+        .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", game_id)))?;
+    do_backup_trans(
+        &state.paths.backups_dir,
+        &game.id,
+        Path::new(&game.root_dir),
+        None,
+    )
+}
+
+#[tauri::command]
+fn list_translation_backups(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Vec<TranslationBackupEntry> {
+    do_list_backups(&state.paths.backups_dir, &game_id)
+}
+
+#[tauri::command]
+fn restore_translation_backup(
+    state: State<'_, AppState>,
+    game_id: String,
+    backup_id: String,
+) -> AppResult<Vec<String>> {
+    let game = state
+        .db
+        .get_game_by_id(&game_id)?
+        .ok_or_else(|| AppError::NotFound(format!("游戏不存在: {}", game_id)))?;
+    do_restore_trans(
+        &state.paths.backups_dir,
+        &game.id,
+        Path::new(&game.root_dir),
+        &backup_id,
+    )
+}
+
+#[tauri::command]
+fn get_wine_path(linux_path: String) -> String {
+    linux_to_wine_path(Path::new(&linux_path))
+}
+
 #[tauri::command]
 async fn launch_game(
     app: AppHandle,
     state: State<'_, AppState>,
     game_id: String,
+    options: Option<LaunchOptions>,
 ) -> AppResult<LaunchHandle> {
     state
         .launcher
@@ -224,6 +538,7 @@ async fn launch_game(
             &state.db,
             state.builtin_recipes_dir.as_deref(),
             &game_id,
+            options.unwrap_or_default(),
         )
         .await
 }
@@ -281,14 +596,30 @@ pub fn run() {
             list_games,
             get_game_detail,
             update_game_config,
+            set_game_runner_mode,
+            switch_to_dedicated_prefix,
+            run_winetricks,
+            set_game_cover,
+            extract_game_cover,
+            get_cover_data_url,
             delete_game,
             list_game_logs,
             read_log_file,
             list_available_runtimes,
             list_installed_runtimes,
             install_runtime,
+            register_local_runtime,
             set_default_runtime,
             uninstall_runtime,
+            list_mtool_profiles,
+            create_mtool_profile,
+            delete_mtool_profile,
+            set_default_mtool_profile,
+            get_translation_files_status,
+            backup_translation_files,
+            list_translation_backups,
+            restore_translation_backup,
+            get_wine_path,
             launch_game,
             stop_game,
             get_running_games,

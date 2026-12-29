@@ -87,6 +87,7 @@ pub struct PrefixRecord {
     pub is_shared: bool,
     pub proton_runtime: Option<String>,
     pub fonts_linked: bool,
+    pub winetricks: Vec<String>,
     pub created_at: i64,
 }
 
@@ -100,11 +101,35 @@ pub struct ScanRootRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MtoolProfile {
+    pub id: String,
+    pub name: String,
+    pub tool_kind: String, // "mtool" | "lunatranslator" | "custom"
+    pub exe_path: String,
+    pub pe_arch: String,   // "x86" | "x64" | "unknown"
+    pub default_args: Vec<String>,
+    pub is_default: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMtoolProfileInput {
+    pub name: String,
+    pub tool_kind: String,
+    pub exe_path: String,
+    pub pe_arch: String,
+    pub default_args: Vec<String>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GameFilter {
     pub search: Option<String>,
     pub engine_id: Option<String>,
     pub has_localization: Option<bool>,
+    pub localization_kind: Option<String>, // "all" | "embedded_mtool" | "trs_data_bin" | "manual_trans" | "none"
     pub runner_mode: Option<String>,
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +149,8 @@ pub struct GameSummary {
     pub embedded_mtool_exe: Option<String>,
     pub has_trs_data_bin: bool,
     pub has_manual_trans: bool,
+    pub prefer_mtool_launch: bool,
+    pub tags: Vec<String>,
     pub play_time_seconds: i64,
     pub last_played_at: Option<i64>,
     pub created_at: i64,
@@ -199,6 +226,7 @@ impl Database {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
+        db.run_migrations()?;
         db.seed_default_prefixes(paths)?;
         Ok(db)
     }
@@ -207,6 +235,25 @@ impl Database {
         self.conn
             .lock()
             .map_err(|_| AppError::Other("数据库连接锁已损坏".into()))
+    }
+
+    fn run_migrations(&self) -> AppResult<()> {
+        let conn = self.lock()?;
+        let has_winetricks_col: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(prefixes)")?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|r| r.ok())
+                .collect();
+            names.iter().any(|n| n == "winetricks_json")
+        };
+        if !has_winetricks_col {
+            conn.execute(
+                "ALTER TABLE prefixes ADD COLUMN winetricks_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        Ok(())
     }
 
     fn seed_default_prefixes(&self, paths: &AppPaths) -> AppResult<()> {
@@ -433,11 +480,12 @@ impl Database {
     pub fn list_prefixes(&self) -> AppResult<Vec<PrefixRecord>> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, path, locale, is_shared, proton_runtime, fonts_linked, created_at
+            "SELECT id, name, path, locale, is_shared, proton_runtime, fonts_linked, winetricks_json, created_at
              FROM prefixes ORDER BY is_shared DESC, created_at ASC",
         )?;
         let rows = stmt
             .query_map([], |row| {
+                let wt_str: String = row.get(7)?;
                 Ok(PrefixRecord {
                     id: row.get(0)?,
                     name: row.get(1)?,
@@ -446,7 +494,8 @@ impl Database {
                     is_shared: row.get::<_, i64>(4)? != 0,
                     proton_runtime: row.get(5)?,
                     fonts_linked: row.get::<_, i64>(6)? != 0,
-                    created_at: row.get(7)?,
+                    winetricks: serde_json::from_str(&wt_str).unwrap_or_default(),
+                    created_at: row.get(8)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -456,10 +505,11 @@ impl Database {
     pub fn get_prefix(&self, id: &str) -> AppResult<Option<PrefixRecord>> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT id, name, path, locale, is_shared, proton_runtime, fonts_linked, created_at
+            "SELECT id, name, path, locale, is_shared, proton_runtime, fonts_linked, winetricks_json, created_at
              FROM prefixes WHERE id = ?1",
             params![id],
             |row| {
+                let wt_str: String = row.get(7)?;
                 Ok(PrefixRecord {
                     id: row.get(0)?,
                     name: row.get(1)?,
@@ -468,12 +518,54 @@ impl Database {
                     is_shared: row.get::<_, i64>(4)? != 0,
                     proton_runtime: row.get(5)?,
                     fonts_linked: row.get::<_, i64>(6)? != 0,
-                    created_at: row.get(7)?,
+                    winetricks: serde_json::from_str(&wt_str).unwrap_or_default(),
+                    created_at: row.get(8)?,
                 })
             },
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    pub fn create_dedicated_prefix(
+        &self,
+        game_id: &str,
+        game_title: &str,
+        locale: &str,
+        path: &str,
+    ) -> AppResult<PrefixRecord> {
+        let prefix_id = format!("game-{}", game_id);
+        let name = format!("独立沙盒（{}）", game_title);
+        let now = now_unix();
+        {
+            let conn = self.lock()?;
+            conn.execute(
+                "INSERT OR IGNORE INTO prefixes (id, name, path, locale, is_shared, fonts_linked, winetricks_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, '[]', ?5)",
+                params![prefix_id, name, path, locale, now],
+            )?;
+        }
+        self.get_prefix(&prefix_id)?
+            .ok_or_else(|| AppError::Other("创建独立沙盒后无法读取记录".into()))
+    }
+
+    pub fn record_prefix_winetricks(&self, prefix_id: &str, verbs: &[String]) -> AppResult<()> {
+        let Some(mut pfx) = self.get_prefix(prefix_id)? else {
+            return Ok(());
+        };
+        for v in verbs {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && !pfx.winetricks.iter().any(|x| x == trimmed) {
+                pfx.winetricks.push(trimmed.to_string());
+            }
+        }
+        let json = serde_json::to_string(&pfx.winetricks)?;
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE prefixes SET winetricks_json = ?2 WHERE id = ?1",
+            params![prefix_id, json],
+        )?;
+        Ok(())
     }
 
     pub fn mark_prefix_fonts_linked(&self, id: &str, linked: bool) -> AppResult<()> {
@@ -488,6 +580,118 @@ impl Database {
     pub fn reset_all_prefix_fonts_linked(&self) -> AppResult<()> {
         let conn = self.lock()?;
         conn.execute("UPDATE prefixes SET fonts_linked = 0", [])?;
+        Ok(())
+    }
+
+    // --- MTool External Profiles ---
+
+    pub fn list_mtool_profiles(&self) -> AppResult<Vec<MtoolProfile>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, tool_kind, exe_path, pe_arch, default_args, is_default, created_at
+             FROM mtool_profiles ORDER BY is_default DESC, created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let args_str: String = row.get(5)?;
+                Ok(MtoolProfile {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    tool_kind: row.get(2)?,
+                    exe_path: row.get(3)?,
+                    pe_arch: row.get(4)?,
+                    default_args: serde_json::from_str(&args_str).unwrap_or_default(),
+                    is_default: row.get::<_, i64>(6)? != 0,
+                    created_at: row.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_mtool_profile(&self, id: &str) -> AppResult<Option<MtoolProfile>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, name, tool_kind, exe_path, pe_arch, default_args, is_default, created_at
+             FROM mtool_profiles WHERE id = ?1",
+            params![id],
+            |row| {
+                let args_str: String = row.get(5)?;
+                Ok(MtoolProfile {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    tool_kind: row.get(2)?,
+                    exe_path: row.get(3)?,
+                    pe_arch: row.get(4)?,
+                    default_args: serde_json::from_str(&args_str).unwrap_or_default(),
+                    is_default: row.get::<_, i64>(6)? != 0,
+                    created_at: row.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn create_mtool_profile(&self, input: &CreateMtoolProfileInput) -> AppResult<MtoolProfile> {
+        let id = Uuid::new_v4().to_string();
+        let now = now_unix();
+        let args_json = serde_json::to_string(&input.default_args)?;
+        {
+            let conn = self.lock()?;
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM mtool_profiles", [], |r| r.get(0))?;
+            let is_default = if input.is_default || count == 0 { 1 } else { 0 };
+            if is_default == 1 {
+                conn.execute("UPDATE mtool_profiles SET is_default = 0", [])?;
+            }
+            conn.execute(
+                "INSERT INTO mtool_profiles (id, name, tool_kind, exe_path, pe_arch, default_args, is_default, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    input.name.trim(),
+                    input.tool_kind,
+                    input.exe_path.trim(),
+                    input.pe_arch,
+                    args_json,
+                    is_default,
+                    now,
+                ],
+            )?;
+        }
+        self.get_mtool_profile(&id)?
+            .ok_or_else(|| AppError::Other("创建外置汉化工具配置后无法读取".into()))
+    }
+
+    pub fn set_default_mtool_profile(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock()?;
+        let exists: Option<String> = conn
+            .query_row("SELECT id FROM mtool_profiles WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        if exists.is_none() {
+            return Err(AppError::NotFound(format!("外置工具配置不存在: {}", id)));
+        }
+        conn.execute("UPDATE mtool_profiles SET is_default = 0", [])?;
+        conn.execute("UPDATE mtool_profiles SET is_default = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn delete_mtool_profile(&self, id: &str) -> AppResult<()> {
+        let existing = self.get_mtool_profile(id)?;
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM mtool_profiles WHERE id = ?1", params![id])?;
+        if existing.is_some_and(|p| p.is_default) {
+            let next: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM mtool_profiles ORDER BY created_at DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(nid) = next {
+                conn.execute("UPDATE mtool_profiles SET is_default = 1 WHERE id = ?1", params![nid])?;
+            }
+        }
         Ok(())
     }
 
@@ -508,6 +712,8 @@ impl Database {
         let is_new = existing_id.is_none();
         let id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let save_dirs_json = serde_json::to_string(&input.save_dirs)?;
+        // Default prefer_mtool_launch = 1 when embedded MTool is detected on a newly added game.
+        let default_prefer_mtool = if input.has_embedded_mtool { 1 } else { 0 };
 
         {
             let conn = self.lock()?;
@@ -540,13 +746,13 @@ impl Database {
                         input.embedded_mtool_exe,
                         if input.has_trs_data_bin { 1 } else { 0 },
                         if input.has_manual_trans { 1 } else { 0 },
-                        0,
+                        default_prefer_mtool,
                         save_dirs_json,
                         now,
                     ],
                 )?;
             } else {
-                // Keep user's custom title/exe/locale/env overrides when re-scanning
+                // Keep user's custom title/exe/locale/runner_mode/env overrides when re-scanning.
                 conn.execute(
                     "UPDATE games SET
                         engine_id = ?2,
@@ -579,12 +785,33 @@ impl Database {
         Ok((record, is_new))
     }
 
+    pub fn set_game_runner_mode(&self, id: &str, runner_mode: &str) -> AppResult<()> {
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE games SET runner_mode = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, runner_mode, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_game_cover(&self, id: &str, cover_path: Option<&str>) -> AppResult<()> {
+        let now = now_unix();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE games SET cover_path = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, cover_path, now],
+        )?;
+        Ok(())
+    }
+
     pub fn list_games(&self, filter: Option<&GameFilter>) -> AppResult<Vec<GameSummary>> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, title, root_dir, exe_path, pe_arch, engine_id, engine_label,
                     detected_locale, runner_mode, prefix_id, cover_path,
                     has_embedded_mtool, embedded_mtool_exe, has_trs_data_bin, has_manual_trans,
+                    prefer_mtool_launch, tags_json,
                     play_time_seconds, last_played_at, created_at, updated_at
              FROM games
              ORDER BY COALESCE(last_played_at, 0) DESC, updated_at DESC, title ASC",
@@ -592,6 +819,7 @@ impl Database {
 
         let all = stmt
             .query_map([], |row| {
+                let tags_str: String = row.get(16)?;
                 Ok(GameSummary {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -608,10 +836,12 @@ impl Database {
                     embedded_mtool_exe: row.get(12)?,
                     has_trs_data_bin: row.get::<_, i64>(13)? != 0,
                     has_manual_trans: row.get::<_, i64>(14)? != 0,
-                    play_time_seconds: row.get(15)?,
-                    last_played_at: row.get(16)?,
-                    created_at: row.get(17)?,
-                    updated_at: row.get(18)?,
+                    prefer_mtool_launch: row.get::<_, i64>(15)? != 0,
+                    tags: serde_json::from_str(&tags_str).unwrap_or_default(),
+                    play_time_seconds: row.get(17)?,
+                    last_played_at: row.get(18)?,
+                    created_at: row.get(19)?,
+                    updated_at: row.get(20)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -630,7 +860,14 @@ impl Database {
             .into_iter()
             .filter(|g| {
                 if let Some(ref kw) = search {
-                    let hay = format!("{} {} {}", g.title, g.engine_label, g.root_dir).to_lowercase();
+                    let hay = format!(
+                        "{} {} {} {}",
+                        g.title,
+                        g.engine_label,
+                        g.root_dir,
+                        g.tags.join(" ")
+                    )
+                    .to_lowercase();
                     if !hay.contains(kw) {
                         return false;
                     }
@@ -641,14 +878,40 @@ impl Database {
                     }
                 }
                 if let Some(ref mode) = f.runner_mode {
-                    if !mode.is_empty() && mode != "all" && g.runner_mode != *mode {
-                        return false;
+                    if !mode.is_empty() && mode != "all" {
+                        if mode == "native" {
+                            if g.runner_mode == "proton" {
+                                return false;
+                            }
+                        } else if g.runner_mode != *mode {
+                            return false;
+                        }
+                    }
+                }
+                if let Some(ref loc_kind) = f.localization_kind {
+                    match loc_kind.as_str() {
+                        "embedded_mtool" if !g.has_embedded_mtool => return false,
+                        "trs_data_bin" if !g.has_trs_data_bin => return false,
+                        "manual_trans" if !g.has_manual_trans => return false,
+                        "none"
+                            if g.has_embedded_mtool
+                                || g.has_trs_data_bin
+                                || g.has_manual_trans =>
+                        {
+                            return false;
+                        }
+                        _ => {}
                     }
                 }
                 if let Some(want_loc) = f.has_localization {
                     let has_loc =
                         g.has_embedded_mtool || g.has_trs_data_bin || g.has_manual_trans;
                     if has_loc != want_loc {
+                        return false;
+                    }
+                }
+                if let Some(ref tag) = f.tag {
+                    if !tag.is_empty() && tag != "all" && !g.tags.iter().any(|t| t == tag) {
                         return false;
                     }
                 }
@@ -740,7 +1003,11 @@ impl Database {
             current.launch_args = args.clone();
         }
         if let Some(ref tags) = patch.tags {
-            current.tags = tags.clone();
+            current.tags = tags
+                .iter()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
         }
         if let Some(prefer) = patch.prefer_mtool_launch {
             current.prefer_mtool_launch = prefer;
@@ -885,5 +1152,31 @@ mod tests {
             })
             .unwrap();
         assert_eq!(settings.proxy_url, "http://127.0.0.1:7897");
+
+        // Test dedicated prefix & winetricks tracking
+        let dp = db
+            .create_dedicated_prefix("g1", "测试游戏", "ja_JP.UTF-8", "/tmp/pfx/g1")
+            .unwrap();
+        assert!(!dp.is_shared);
+        db.record_prefix_winetricks(&dp.id, &["vcrun2022".into(), "lavfilters".into()])
+            .unwrap();
+        let dp2 = db.get_prefix(&dp.id).unwrap().unwrap();
+        assert_eq!(dp2.winetricks, vec!["vcrun2022", "lavfilters"]);
+
+        // Test mtool_profiles CRUD
+        let prof = db
+            .create_mtool_profile(&CreateMtoolProfileInput {
+                name: "外置 MTool".into(),
+                tool_kind: "mtool".into(),
+                exe_path: "/opt/mtool/Tool.exe".into(),
+                pe_arch: "x64".into(),
+                default_args: vec![],
+                is_default: true,
+            })
+            .unwrap();
+        assert!(prof.is_default);
+        assert_eq!(db.list_mtool_profiles().unwrap().len(), 1);
+        db.delete_mtool_profile(&prof.id).unwrap();
+        assert!(db.list_mtool_profiles().unwrap().is_empty());
     }
 }

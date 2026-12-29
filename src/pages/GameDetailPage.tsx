@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
 import {
   ArrowLeft,
@@ -14,6 +15,16 @@ import {
   FileText,
   CheckCircle2,
   Plus,
+  Copy,
+  Image as ImageIcon,
+  ShieldAlert,
+  ArchiveRestore,
+  Box,
+  Wrench,
+  Gamepad2,
+  Tag,
+  X,
+  Loader2,
 } from "lucide-react";
 import {
   api,
@@ -21,9 +32,12 @@ import {
   GameDetail,
   GameLogEvent,
   GameStatusEvent,
+  LaunchOptions,
   formatBytes,
+  formatDateTime,
   formatPlayTime,
   localeLabel,
+  runnerModeLabel,
 } from "../lib/api";
 
 interface GameDetailPageProps {
@@ -32,10 +46,17 @@ interface GameDetailPageProps {
   liveLogs: GameLogEvent[];
   lastStatus: GameStatusEvent | null;
   onBack: () => void;
-  onLaunchGame: (gameId: string) => void;
+  onLaunchGame: (gameId: string, options?: LaunchOptions) => void;
   onStopGame: (gameId: string) => void;
   onDeleted: () => void;
 }
+
+const COMMON_WINETRICKS = [
+  { verb: "vcrun2022", label: "VC++ 2022 运行库" },
+  { verb: "d3dcompiler_47", label: "D3DCompiler 47" },
+  { verb: "lavfilters", label: "LAV Filters 解码器" },
+  { verb: "quartz", label: "Quartz 影音组件" },
+];
 
 export function GameDetailPage({
   gameId,
@@ -48,9 +69,10 @@ export function GameDetailPage({
   onDeleted,
 }: GameDetailPageProps) {
   const [detail, setDetail] = useState<GameDetail | null>(null);
+  const [coverSrc, setCoverSrc] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Editable advanced fields
   const [title, setTitle] = useState("");
@@ -60,10 +82,30 @@ export function GameDetailPage({
   const [launchArgsText, setLaunchArgsText] = useState("");
   const [envRows, setEnvRows] = useState<Array<{ key: string; value: string }>>([]);
 
+  // Tags
+  const [newTag, setNewTag] = useState("");
+
+  // MTool companion selection
+  const [selectedProfileId, setSelectedProfileId] = useState<string>("");
+
+  // Runner switch confirmation dialog (localization protection)
+  const [runnerConfirm, setRunnerConfirm] = useState<{
+    targetMode: string;
+    warning: string;
+  } | null>(null);
+
+  // Winetricks busy state
+  const [wtBusy, setWtBusy] = useState<string | null>(null);
+
   // Log viewer
   const [showLogViewer, setShowLogViewer] = useState(false);
   const [selectedLogPath, setSelectedLogPath] = useState<string | null>(null);
   const [fileLogContent, setFileLogContent] = useState<string>("");
+
+  function showNotice(msg: string) {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 2800);
+  }
 
   async function refresh() {
     try {
@@ -74,11 +116,21 @@ export function GameDetailPage({
       setLocale(d.game.detected_locale);
       setPrefixId(d.game.prefix_id ?? "shared-ja");
       setLaunchArgsText(d.game.launch_args.join(" "));
-      setEnvRows(
-        Object.entries(d.game.env_overrides).map(([key, value]) => ({ key, value }))
-      );
+      setEnvRows(Object.entries(d.game.env_overrides).map(([key, value]) => ({ key, value })));
       if (d.log_files.length > 0 && !selectedLogPath) {
         setSelectedLogPath(d.log_files[0]);
+      }
+      if (!selectedProfileId && d.mtool_profiles.length > 0) {
+        const def = d.mtool_profiles.find((p) => p.is_default) ?? d.mtool_profiles[0];
+        setSelectedProfileId(def.id);
+      }
+      if (d.game.cover_path) {
+        api
+          .getCoverDataUrl(d.game.cover_path)
+          .then(setCoverSrc)
+          .catch(() => setCoverSrc(null));
+      } else {
+        setCoverSrc(null);
       }
     } catch (e) {
       setError(parseIpcError(e).message);
@@ -100,7 +152,6 @@ export function GameDetailPage({
 
   async function handleSaveAdvanced() {
     setError(null);
-    setSavedNotice(false);
     try {
       const envObj: Record<string, string> = {};
       for (const row of envRows) {
@@ -123,8 +174,160 @@ export function GameDetailPage({
         env_overrides: envObj,
       });
       setDetail(updated);
-      setSavedNotice(true);
-      setTimeout(() => setSavedNotice(false), 2500);
+      showNotice("高级配置已保存");
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleRunnerModeChange(targetMode: string, confirmed = false) {
+    setError(null);
+    try {
+      const res = await api.setGameRunnerMode(gameId, targetMode, confirmed);
+      if (!res.applied && res.check.requires_confirmation && res.check.warning) {
+        setRunnerConfirm({ targetMode, warning: res.check.warning });
+        return;
+      }
+      setRunnerConfirm(null);
+      if (res.detail) {
+        setDetail(res.detail);
+        showNotice(`运行引擎已切换为：${runnerModeLabel(targetMode)}`);
+      }
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleTogglePreferMtool(checked: boolean) {
+    try {
+      const updated = await api.updateGameConfig(gameId, { prefer_mtool_launch: checked });
+      setDetail(updated);
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleCopyWinePath(winePath: string) {
+    try {
+      await navigator.clipboard.writeText(winePath);
+      showNotice("已复制游戏 Wine 路径（Z:\\...）到剪贴板");
+    } catch {
+      setError("无法自动写入剪贴板，请手动复制：" + winePath);
+    }
+  }
+
+  async function handleLaunchWithCompanion(useEmbedded: boolean) {
+    if (useEmbedded) {
+      onLaunchGame(gameId, { with_embedded_mtool: true, force_proton: true });
+    } else if (selectedProfileId) {
+      onLaunchGame(gameId, { companion_profile_id: selectedProfileId, force_proton: true });
+    }
+  }
+
+  async function handlePickCustomCover() {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "封面图片", extensions: ["png", "jpg", "jpeg", "webp", "ico", "bmp"] }],
+    });
+    if (typeof selected === "string" && selected) {
+      try {
+        const updated = await api.setGameCover(gameId, selected);
+        setDetail(updated);
+        if (updated.game.cover_path) {
+          setCoverSrc(await api.getCoverDataUrl(updated.game.cover_path));
+        }
+        showNotice("封面已更新");
+      } catch (e) {
+        setError(parseIpcError(e).message);
+      }
+    }
+  }
+
+  async function handleExtractCover() {
+    setError(null);
+    try {
+      const updated = await api.extractGameCover(gameId);
+      setDetail(updated);
+      if (updated.game.cover_path) {
+        setCoverSrc(await api.getCoverDataUrl(updated.game.cover_path));
+      }
+      showNotice("已自动提取封面/图标");
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleAddTag() {
+    const t = newTag.trim();
+    if (!t || !detail) return;
+    if (detail.game.tags.includes(t)) {
+      setNewTag("");
+      return;
+    }
+    try {
+      const updated = await api.updateGameConfig(gameId, { tags: [...detail.game.tags, t] });
+      setDetail(updated);
+      setNewTag("");
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleRemoveTag(tag: string) {
+    if (!detail) return;
+    try {
+      const updated = await api.updateGameConfig(gameId, {
+        tags: detail.game.tags.filter((x) => x !== tag),
+      });
+      setDetail(updated);
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleSwitchDedicatedPrefix() {
+    setError(null);
+    try {
+      const updated = await api.switchToDedicatedPrefix(gameId);
+      setDetail(updated);
+      setPrefixId(updated.game.prefix_id ?? "");
+      showNotice("已切换到独立沙盒，不影响其他共享游戏");
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleRunWinetricks(verb: string) {
+    setError(null);
+    setWtBusy(verb);
+    try {
+      await api.runWinetricks(gameId, [verb]);
+      await refresh();
+      showNotice(`已安装依赖组件：${verb}`);
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    } finally {
+      setWtBusy(null);
+    }
+  }
+
+  async function handleBackupTranslation() {
+    setError(null);
+    try {
+      await api.backupTranslationFiles(gameId);
+      await refresh();
+      showNotice("翻译文件已备份");
+    } catch (e) {
+      setError(parseIpcError(e).message);
+    }
+  }
+
+  async function handleRestoreTranslation(backupId: string) {
+    setError(null);
+    try {
+      await api.restoreTranslationBackup(gameId, backupId);
+      await refresh();
+      showNotice("翻译文件已恢复（已自动留存恢复前备份）");
     } catch (e) {
       setError(parseIpcError(e).message);
     }
@@ -173,7 +376,30 @@ export function GameDetailPage({
   }
 
   const g = detail.game;
-  const hasLoc = g.has_embedded_mtool || g.has_trs_data_bin || g.has_manual_trans;
+  const currentPrefix = detail.prefixes.find((p) => p.id === g.prefix_id);
+  const hasLocFiles = Boolean(
+    detail.translation_files.trs_data_bin || detail.translation_files.manual_trans
+  );
+  const selectedProfile = detail.mtool_profiles.find((p) => p.id === selectedProfileId);
+  const archMismatchExternal =
+    selectedProfile &&
+    g.pe_arch !== "unknown" &&
+    selectedProfile.pe_arch !== "unknown" &&
+    g.pe_arch !== selectedProfile.pe_arch;
+  const archMismatchEmbedded =
+    g.has_embedded_mtool &&
+    detail.embedded_mtool_arch &&
+    g.pe_arch !== "unknown" &&
+    detail.embedded_mtool_arch !== "unknown" &&
+    g.pe_arch !== detail.embedded_mtool_arch;
+
+  const primaryLaunchClick = () => {
+    if (g.has_embedded_mtool && g.prefer_mtool_launch && g.runner_mode === "proton") {
+      onLaunchGame(g.id, { with_embedded_mtool: true, force_proton: true });
+    } else {
+      onLaunchGame(g.id);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -198,33 +424,143 @@ export function GameDetailPage({
         </button>
       </div>
 
+      {notice && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-200">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">
+          {error}
+        </div>
+      )}
+
       {/* Main Hero Card */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-2xl font-semibold text-slate-100">{g.title}</h1>
-            <p className="mt-1 truncate font-mono text-xs text-slate-500">{g.root_dir}</p>
-            <div className="mt-3 flex flex-wrap gap-2 text-xs">
-              <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-200">
-                {g.engine_label}
-              </span>
-              <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-300">
-                {localeLabel(g.detected_locale)}
-              </span>
-              <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-400">
-                架构：{g.pe_arch}
-              </span>
-              <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-400">
-                游玩时长：{formatPlayTime(g.play_time_seconds)}
-              </span>
+        <div className="flex flex-wrap items-start justify-between gap-5">
+          <div className="flex min-w-0 flex-1 items-start gap-4">
+            <div className="flex flex-col items-center gap-2">
+              {coverSrc ? (
+                <img
+                  src={coverSrc}
+                  alt={g.title}
+                  className="h-24 w-24 rounded-xl border border-slate-700 bg-slate-950 object-cover"
+                />
+              ) : (
+                <div className="flex h-24 w-24 items-center justify-center rounded-xl border border-slate-800 bg-slate-950 text-slate-600">
+                  <Gamepad2 className="h-10 w-10" />
+                </div>
+              )}
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={handlePickCustomCover}
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                >
+                  <ImageIcon className="h-3 w-3" />
+                  <span>更换封面</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExtractCover}
+                  className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                >
+                  提取图标
+                </button>
+              </div>
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <h1 className="text-2xl font-semibold text-slate-100">{g.title}</h1>
+              <p className="mt-1 truncate font-mono text-xs text-slate-500">{g.root_dir}</p>
+              <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-200">
+                  {g.engine_label}
+                </span>
+                <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-300">
+                  {localeLabel(g.detected_locale)}
+                </span>
+                <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-400">
+                  架构：{g.pe_arch}
+                </span>
+                <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-400">
+                  游玩时长：{formatPlayTime(g.play_time_seconds)}
+                </span>
+              </div>
+
+              {/* Runner mode selector */}
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <label className="text-xs font-medium text-slate-400">运行引擎</label>
+                <select
+                  value={g.runner_mode}
+                  onChange={(e) => handleRunnerModeChange(e.target.value, false)}
+                  disabled={isRunning}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 focus:border-butter-500 focus:outline-none disabled:opacity-50"
+                >
+                  <option value="proton">GE-Proton（兼容性最佳）</option>
+                  {detail.available_native_runner && (
+                    <option value={detail.available_native_runner}>
+                      {runnerModeLabel(detail.available_native_runner)}（Linux 原生直跑）
+                      {detail.has_bundled_renpy_sh && detail.available_native_runner === "native_renpy"
+                        ? " - 已检测到自带脚本"
+                        : ""}
+                    </option>
+                  )}
+                </select>
+                {currentPrefix && g.runner_mode === "proton" && (
+                  <span className="rounded-md bg-slate-800/80 px-2 py-1 text-[11px] text-slate-400">
+                    沙盒：{currentPrefix.is_shared ? "共享" : "独立"}（{currentPrefix.name}）
+                  </span>
+                )}
+              </div>
+
+              {/* Custom tags */}
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <Tag className="h-3.5 w-3.5 text-slate-500" />
+                {g.tags.map((t) => (
+                  <span
+                    key={t}
+                    className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 text-xs text-violet-200"
+                  >
+                    <span>{t}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveTag(t)}
+                      className="text-violet-300 hover:text-white"
+                      aria-label={`移除标签 ${t}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={newTag}
+                    onChange={(e) => setNewTag(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleAddTag()}
+                    placeholder="添加标签…"
+                    className="w-24 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs text-slate-100 placeholder-slate-500 focus:border-butter-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddTag}
+                    className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-200 hover:bg-slate-700"
+                  >
+                    添加标签
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <button
               type="button"
               onClick={() => openPath(g.root_dir).catch(() => {})}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700"
             >
               <FolderOpen className="h-4 w-4" />
               <span>打开游戏目录</span>
@@ -234,7 +570,7 @@ export function GameDetailPage({
               <button
                 type="button"
                 onClick={() => onStopGame(g.id)}
-                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-rose-500"
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-rose-500"
               >
                 <Square className="h-4 w-4" />
                 <span>停止运行</span>
@@ -242,34 +578,19 @@ export function GameDetailPage({
             ) : (
               <button
                 type="button"
-                onClick={() => onLaunchGame(g.id)}
-                className="inline-flex items-center gap-2 rounded-lg bg-butter-500 px-6 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-butter-400"
+                onClick={primaryLaunchClick}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-butter-500 px-6 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-butter-400"
               >
                 <Play className="h-4 w-4" />
-                <span>启动游戏</span>
+                <span>
+                  {g.has_embedded_mtool && g.prefer_mtool_launch && g.runner_mode === "proton"
+                    ? "带内置 MTool 启动"
+                    : "启动游戏"}
+                </span>
               </button>
             )}
           </div>
         </div>
-
-        {/* Localization / MTool markers */}
-        {hasLoc && (
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
-            <Languages className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="space-y-1">
-              <div className="font-medium">检测到汉化组件（阶段 2 将支持自动伴随启动）</div>
-              <div className="flex flex-wrap gap-2 text-amber-200/90">
-                {g.has_embedded_mtool && (
-                  <span>
-                    内置 MTool：{g.embedded_mtool_exe ?? "已检测到目录"}
-                  </span>
-                )}
-                {g.has_trs_data_bin && <span>包含 TrsData.bin</span>}
-                {g.has_manual_trans && <span>包含 ManualTransFile.json</span>}
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Recipe tips */}
         {detail.recipe_tips && (
@@ -299,11 +620,226 @@ export function GameDetailPage({
         )}
       </section>
 
-      {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">
-          {error}
+      {/* MTool & Localization Panel (Forms A / B / C) */}
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Languages className="h-5 w-5 text-butter-400" />
+            <h2 className="text-base font-semibold text-slate-100">MTool 与汉化管理</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleCopyWinePath(detail.game_wine_path)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            <span>复制游戏 Wine 路径</span>
+          </button>
         </div>
-      )}
+
+        {/* Form A: Embedded MTool */}
+        {g.has_embedded_mtool && (
+          <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-amber-200">
+                  <span>检测到内置 MTool 汉化工具</span>
+                  {detail.embedded_mtool_arch && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-xs">
+                      {detail.embedded_mtool_arch}
+                    </span>
+                  )}
+                </div>
+                <p className="truncate font-mono text-xs text-amber-200/80">
+                  {g.embedded_mtool_exe ?? "已检测到 MTool 目录"}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => handleLaunchWithCompanion(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>带内置 MTool 启动</span>
+              </button>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-amber-100">
+              <input
+                type="checkbox"
+                checked={g.prefer_mtool_launch}
+                onChange={(e) => handleTogglePreferMtool(e.target.checked)}
+                className="h-4 w-4 rounded"
+              />
+              <span>默认点击“启动游戏”时自动带内置 MTool 同沙盒伴随启动</span>
+            </label>
+            {archMismatchEmbedded && (
+              <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 p-2.5 text-xs text-rose-200">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  架构提醒：游戏主程序为 {g.pe_arch}，内置 MTool 为 {detail.embedded_mtool_arch}，若注入失败请查看运行日志。
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Form B: External companion tool */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <div className="text-xs font-medium text-slate-300">外置伴随汉化工具（同沙盒启动）</div>
+          {detail.mtool_profiles.length === 0 ? (
+            <p className="mt-1.5 text-xs text-slate-500">
+              尚未添加外部汉化工具。如需搭配自备的 MTool / LunaTranslator 启动，请先到“设置 → 外部汉化工具”登记路径。
+            </p>
+          ) : (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+              <select
+                value={selectedProfileId}
+                onChange={(e) => setSelectedProfileId(e.target.value)}
+                className="min-w-[220px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-butter-500 focus:outline-none"
+              >
+                {detail.mtool_profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.tool_kind} · {p.pe_arch})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={isRunning || !selectedProfileId}
+                onClick={() => handleLaunchWithCompanion(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-butter-500/40 bg-butter-500/15 px-3.5 py-1.5 text-xs font-medium text-butter-200 hover:bg-butter-500/25 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>启动并伴随汉化工具</span>
+              </button>
+              {archMismatchExternal && (
+                <span className="text-xs text-amber-300">
+                  提醒：工具与游戏架构不一致（游戏 {g.pe_arch} / 工具 {selectedProfile.pe_arch}）
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Unity BepInEx helper */}
+          {g.engine_id === "unity" && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs">
+              <div className="text-slate-300">
+                Unity 插件状态：
+                {detail.unity_bepinex.has_bepinex ? (
+                  <span className="ml-1 text-emerald-300">
+                    已检测到 BepInEx
+                    {detail.unity_bepinex.has_xunity_autotranslator
+                      ? "（含 XUnity.AutoTranslator）"
+                      : ""}
+                  </span>
+                ) : (
+                  <span className="ml-1 text-slate-500">未检测到 BepInEx 目录</span>
+                )}
+              </div>
+              {detail.unity_bepinex.plugins_dir && (
+                <button
+                  type="button"
+                  onClick={() => openPath(detail.unity_bepinex.plugins_dir!).catch(() => {})}
+                  className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                >
+                  打开插件目录
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Form C: Offline Translation Files */}
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-medium text-slate-300">
+              离线翻译文件（TrsData.bin / ManualTransFile.json）
+            </div>
+            {hasLocFiles && (
+              <button
+                type="button"
+                onClick={handleBackupTranslation}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                <ArchiveRestore className="h-3.5 w-3.5" />
+                <span>备份翻译文件</span>
+              </button>
+            )}
+          </div>
+
+          {!hasLocFiles ? (
+            <p className="text-xs text-slate-500">未检测到离线翻译文件。</p>
+          ) : (
+            <div className="space-y-2 text-xs text-slate-300">
+              {detail.translation_files.trs_data_bin && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900 px-3 py-2">
+                  <span className="font-mono">{detail.translation_files.trs_data_bin.rel_path}</span>
+                  <span className="text-slate-400">
+                    {formatBytes(detail.translation_files.trs_data_bin.size_bytes)} · 更新于{" "}
+                    {formatDateTime(detail.translation_files.trs_data_bin.modified_at)}
+                  </span>
+                </div>
+              )}
+              {detail.translation_files.manual_trans && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900 px-3 py-2">
+                  <span className="font-mono">{detail.translation_files.manual_trans.rel_path}</span>
+                  <span className="text-slate-400">
+                    {formatBytes(detail.translation_files.manual_trans.size_bytes)} · 更新于{" "}
+                    {formatDateTime(detail.translation_files.manual_trans.modified_at)}
+                  </span>
+                </div>
+              )}
+              {detail.translation_files.manual_trans_stats && (
+                <div className="rounded-lg bg-slate-900/80 px-3 py-2 text-slate-300">
+                  ManualTransFile 条目统计：共{" "}
+                  <strong className="text-slate-100">
+                    {detail.translation_files.manual_trans_stats.total_entries}
+                  </strong>{" "}
+                  条，已翻译{" "}
+                  <strong className="text-emerald-300">
+                    {detail.translation_files.manual_trans_stats.translated_entries}
+                  </strong>{" "}
+                  条，未翻译{" "}
+                  <strong className="text-amber-300">
+                    {detail.translation_files.manual_trans_stats.untranslated_entries}
+                  </strong>{" "}
+                  条
+                  {detail.translation_files.manual_trans_stats.has_meta_key && (
+                    <span className="ml-2 text-slate-500">（已保护 MTool_Meta 元数据键）</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {detail.translation_backups.length > 0 && (
+            <div className="space-y-1.5 border-t border-slate-800 pt-3">
+              <div className="text-[11px] text-slate-400">历史翻译备份：</div>
+              {detail.translation_backups.map((bk) => (
+                <div
+                  key={bk.backup_id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900/60 px-3 py-1.5 text-xs"
+                >
+                  <div className="text-slate-300">
+                    <span className="font-mono text-slate-200">{bk.backup_id}</span>
+                    <span className="ml-2 text-slate-500">
+                      {formatDateTime(bk.created_at)} · {formatBytes(bk.total_bytes)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRestoreTranslation(bk.backup_id)}
+                    className="rounded border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                  >
+                    恢复翻译文件
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Collapsible Advanced Settings */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/60">
@@ -319,7 +855,9 @@ export function GameDetailPage({
               <ChevronRight className="h-4 w-4 text-slate-400" />
             )}
             <span className="text-base font-semibold text-slate-100">高级设置</span>
-            <span className="text-xs text-slate-500">主程序切换 / 区域 / 沙盒 / 环境变量</span>
+            <span className="text-xs text-slate-500">
+              主程序 / 区域 / 独立沙盒 / winetricks / 环境变量
+            </span>
           </div>
         </button>
 
@@ -373,19 +911,63 @@ export function GameDetailPage({
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  共享沙盒（WINEPREFIX）
+                  沙盒前缀（WINEPREFIX）
                 </label>
-                <select
-                  value={prefixId}
-                  onChange={(e) => setPrefixId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-butter-500 focus:outline-none"
-                >
-                  {detail.prefixes.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex gap-2">
+                  <select
+                    value={prefixId}
+                    onChange={(e) => setPrefixId(e.target.value)}
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-butter-500 focus:outline-none"
+                  >
+                    {detail.prefixes.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  {currentPrefix?.is_shared !== false && (
+                    <button
+                      type="button"
+                      onClick={handleSwitchDedicatedPrefix}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <Box className="h-3.5 w-3.5" />
+                      <span>切换到独立沙盒</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Winetricks quick actions */}
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-200">
+                <Wrench className="h-3.5 w-3.5 text-butter-400" />
+                <span>按需依赖补装（winetricks）</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {COMMON_WINETRICKS.map((item) => {
+                  const installed = currentPrefix?.winetricks.includes(item.verb) ?? false;
+                  const busy = wtBusy === item.verb;
+                  return (
+                    <button
+                      key={item.verb}
+                      type="button"
+                      disabled={Boolean(wtBusy) || isRunning}
+                      onClick={() => handleRunWinetricks(item.verb)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                        installed
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                      }`}
+                    >
+                      {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>
+                        {item.label}（{item.verb}）{installed ? " ✓" : ""}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -402,7 +984,6 @@ export function GameDetailPage({
               />
             </div>
 
-            {/* Recipe default env display */}
             {Object.keys(detail.recipe_env).length > 0 && (
               <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs">
                 <div className="mb-1 font-medium text-slate-300">引擎配方默认注入环境变量：</div>
@@ -416,7 +997,6 @@ export function GameDetailPage({
               </div>
             )}
 
-            {/* User env overrides */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-slate-300">
@@ -485,12 +1065,6 @@ export function GameDetailPage({
                 <Save className="h-4 w-4" />
                 <span>保存配置</span>
               </button>
-              {savedNotice && (
-                <span className="inline-flex items-center gap-1.5 text-sm text-emerald-300">
-                  <CheckCircle2 className="h-4 w-4" />
-                  已保存
-                </span>
-              )}
             </div>
           </div>
         )}
@@ -531,7 +1105,7 @@ export function GameDetailPage({
           )}
         </div>
 
-        {(isRunning || liveLogs.length > 0) && (
+        {(isRunning || liveLogs.length > 0 || wtBusy) && (
           <div className="mt-4 max-h-60 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-300">
             {liveLogs.length === 0 ? (
               <div className="text-slate-500">正在等待进程输出…</div>
@@ -551,10 +1125,45 @@ export function GameDetailPage({
           </pre>
         )}
 
-        {!isRunning && liveLogs.length === 0 && detail.log_files.length === 0 && (
-          <p className="mt-2 text-xs text-slate-500">尚无启动日志，点击“启动游戏”后将自动记录最近 5 份日志。</p>
+        {!isRunning && !wtBusy && liveLogs.length === 0 && detail.log_files.length === 0 && (
+          <p className="mt-2 text-xs text-slate-500">
+            尚无启动日志，点击“启动游戏”后将自动记录最近 5 份日志。
+          </p>
         )}
       </section>
+
+      {/* Localization Protection Confirmation Modal */}
+      {runnerConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-slate-900 p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="mt-0.5 h-6 w-6 shrink-0 text-amber-400" />
+              <div>
+                <h2 className="text-lg font-semibold text-slate-100">汉化保护提醒</h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate-300">
+                  {runnerConfirm.warning}
+                </p>
+              </div>
+            </div>
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setRunnerConfirm(null)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700"
+              >
+                保持 GE-Proton
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRunnerModeChange(runnerConfirm.targetMode, true)}
+                className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-amber-400"
+              >
+                确认切换为原生直跑
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -17,6 +17,9 @@ pub fn diagnose_exit_log(log_text: &str, exit_code: Option<i32>) -> Option<Strin
     if lower.contains("notadirectoryerror") || lower.contains("filenotfounderror") {
         return Some("启动配置中的路径不存在：请确认游戏主程序、GE-Proton 与沙盒目录未被移动或删除。".into());
     }
+    if lower.contains("err_file_not_found") || (lower.contains("404") && lower.contains("nwjs")) {
+        return Some("检测到 NW.js 资源加载失败（Linux 文件系统区分大小写，可能存在图片/音频大小写不一致），建议切回 GE-Proton 运行。".into());
+    }
     if lower.contains("err:module:import_dll") || lower.contains("mfc140") || lower.contains("vcruntime140") || lower.contains("d3dcompiler_47") {
         return Some("检测到游戏可能缺少 Windows 运行库 DLL（如 VC++ / d3dcompiler），后续版本可一键通过 winetricks 补装。".into());
     }

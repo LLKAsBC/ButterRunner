@@ -73,7 +73,9 @@ export interface GameFilter {
   search?: string;
   engine_id?: string;
   has_localization?: boolean | null;
+  localization_kind?: string;
   runner_mode?: string;
+  tag?: string;
 }
 
 export interface GameSummary {
@@ -92,6 +94,8 @@ export interface GameSummary {
   embedded_mtool_exe: string | null;
   has_trs_data_bin: boolean;
   has_manual_trans: boolean;
+  prefer_mtool_launch: boolean;
+  tags: string[];
   play_time_seconds: number;
   last_played_at: number | null;
   created_at: number;
@@ -143,7 +147,52 @@ export interface PrefixRecord {
   is_shared: boolean;
   proton_runtime: string | null;
   fonts_linked: boolean;
+  winetricks: string[];
   created_at: number;
+}
+
+export interface MtoolProfile {
+  id: string;
+  name: string;
+  tool_kind: "mtool" | "lunatranslator" | "custom" | string;
+  exe_path: string;
+  pe_arch: string;
+  default_args: string[];
+  is_default: boolean;
+  created_at: number;
+}
+
+export interface UnityPluginStatus {
+  has_bepinex: boolean;
+  has_xunity_autotranslator: boolean;
+  plugins_dir: string | null;
+}
+
+export interface TranslationFileMeta {
+  path: string;
+  rel_path: string;
+  size_bytes: number;
+  modified_at: number | null;
+}
+
+export interface ManualTransStats {
+  total_entries: number;
+  translated_entries: number;
+  untranslated_entries: number;
+  has_meta_key: boolean;
+}
+
+export interface TranslationFilesStatus {
+  trs_data_bin: TranslationFileMeta | null;
+  manual_trans: TranslationFileMeta | null;
+  manual_trans_stats: ManualTransStats | null;
+}
+
+export interface TranslationBackupEntry {
+  backup_id: string;
+  created_at: number;
+  files: string[];
+  total_bytes: number;
 }
 
 export interface GameDetail {
@@ -151,9 +200,31 @@ export interface GameDetail {
   exe_candidates: ExeCandidate[];
   recipe_tips: string;
   recipe_env: Record<string, string>;
+  optional_winetricks: string[];
+  available_native_runner: string | null;
+  mtool_incompatible_native: boolean;
+  has_bundled_renpy_sh: boolean;
   prefixes: PrefixRecord[];
+  mtool_profiles: MtoolProfile[];
+  embedded_mtool_arch: string | null;
+  game_wine_path: string;
+  unity_bepinex: UnityPluginStatus;
+  translation_files: TranslationFilesStatus;
+  translation_backups: TranslationBackupEntry[];
   is_running: boolean;
   log_files: string[];
+}
+
+export interface RunnerSwitchCheck {
+  allowed_directly: boolean;
+  requires_confirmation: boolean;
+  warning: string | null;
+}
+
+export interface RunnerModeChangeResult {
+  applied: boolean;
+  check: RunnerSwitchCheck;
+  detail: GameDetail | null;
 }
 
 export interface GameConfigPatch {
@@ -171,7 +242,7 @@ export interface GameConfigPatch {
 
 export interface RemoteRuntimeInfo {
   id: string;
-  kind: "umu" | "proton" | "font" | string;
+  kind: "umu" | "proton" | "font" | "nwjs" | "easyrpg" | "mkxp_z" | "renpy" | string;
   name: string;
   version: string;
   description: string;
@@ -185,6 +256,8 @@ export interface RemoteRuntimeInfo {
   installed: boolean;
   is_default: boolean;
   upstream_verified: boolean;
+  manual_only: boolean;
+  manual_guide_url: string | null;
 }
 
 export interface InstalledRuntime {
@@ -209,10 +282,20 @@ export interface RuntimeProgressEvent {
   speed_bytes_per_sec: number;
 }
 
+export interface LaunchOptions {
+  with_embedded_mtool?: boolean;
+  companion_profile_id?: string | null;
+  force_proton?: boolean;
+}
+
 export interface LaunchHandle {
   game_id: string;
   pid: number;
+  companion_pid: number | null;
   log_path: string;
+  runner_used: string;
+  game_wine_path: string | null;
+  warning: string | null;
 }
 
 export interface GameStatusEvent {
@@ -256,6 +339,7 @@ export interface AppPaths {
   ocr_models_dir: string;
   prefixes_dir: string;
   covers_dir: string;
+  backups_dir: string;
   logs_dir: string;
   cache_dir: string;
   downloads_dir: string;
@@ -278,6 +362,16 @@ export const api = {
   getGameDetail: (gameId: string) => invoke<GameDetail>("get_game_detail", { gameId }),
   updateGameConfig: (gameId: string, patch: GameConfigPatch) =>
     invoke<GameDetail>("update_game_config", { gameId, patch }),
+  setGameRunnerMode: (gameId: string, runnerMode: string, confirmed: boolean) =>
+    invoke<RunnerModeChangeResult>("set_game_runner_mode", { gameId, runnerMode, confirmed }),
+  switchToDedicatedPrefix: (gameId: string) =>
+    invoke<GameDetail>("switch_to_dedicated_prefix", { gameId }),
+  runWinetricks: (gameId: string, verbs: string[]) =>
+    invoke<string[]>("run_winetricks", { gameId, verbs }),
+  setGameCover: (gameId: string, imagePath: string) =>
+    invoke<GameDetail>("set_game_cover", { gameId, imagePath }),
+  extractGameCover: (gameId: string) => invoke<GameDetail>("extract_game_cover", { gameId }),
+  getCoverDataUrl: (coverPath: string) => invoke<string>("get_cover_data_url", { coverPath }),
   deleteGame: (gameId: string) => invoke<void>("delete_game", { gameId }),
   listGameLogs: (gameId: string) => invoke<string[]>("list_game_logs", { gameId }),
   readLogFile: (logPath: string) => invoke<string>("read_log_file", { logPath }),
@@ -285,11 +379,42 @@ export const api = {
   listInstalledRuntimes: () => invoke<InstalledRuntime[]>("list_installed_runtimes"),
   installRuntime: (runtimeId: string) =>
     invoke<InstalledRuntime>("install_runtime", { runtimeId }),
+  registerLocalRuntime: (kind: string, name: string, version: string, path: string) =>
+    invoke<InstalledRuntime>("register_local_runtime", { kind, name, version, path }),
   setDefaultRuntime: (runtimeId: string) =>
     invoke<void>("set_default_runtime", { runtimeId }),
   uninstallRuntime: (runtimeId: string) =>
     invoke<void>("uninstall_runtime", { runtimeId }),
-  launchGame: (gameId: string) => invoke<LaunchHandle>("launch_game", { gameId }),
+  listMtoolProfiles: () => invoke<MtoolProfile[]>("list_mtool_profiles"),
+  createMtoolProfile: (
+    name: string,
+    toolKind: string,
+    exePath: string,
+    defaultArgs: string[],
+    isDefault: boolean
+  ) =>
+    invoke<MtoolProfile>("create_mtool_profile", {
+      name,
+      toolKind,
+      exePath,
+      defaultArgs,
+      isDefault,
+    }),
+  deleteMtoolProfile: (profileId: string) =>
+    invoke<void>("delete_mtool_profile", { profileId }),
+  setDefaultMtoolProfile: (profileId: string) =>
+    invoke<void>("set_default_mtool_profile", { profileId }),
+  getTranslationFilesStatus: (gameId: string) =>
+    invoke<TranslationFilesStatus>("get_translation_files_status", { gameId }),
+  backupTranslationFiles: (gameId: string) =>
+    invoke<TranslationBackupEntry>("backup_translation_files", { gameId }),
+  listTranslationBackups: (gameId: string) =>
+    invoke<TranslationBackupEntry[]>("list_translation_backups", { gameId }),
+  restoreTranslationBackup: (gameId: string, backupId: string) =>
+    invoke<string[]>("restore_translation_backup", { gameId, backupId }),
+  getWinePath: (linuxPath: string) => invoke<string>("get_wine_path", { linuxPath }),
+  launchGame: (gameId: string, options?: LaunchOptions) =>
+    invoke<LaunchHandle>("launch_game", { gameId, options: options ?? null }),
   stopGame: (gameId: string) => invoke<void>("stop_game", { gameId }),
   getRunningGames: () => invoke<string[]>("get_running_games"),
   getSettings: () => invoke<AppSettings>("get_settings"),
@@ -318,6 +443,17 @@ export function formatPlayTime(secs: number): string {
   return `${hrs} 小时`;
 }
 
+export function formatDateTime(unixSecs: number | null): string {
+  if (!unixSecs) return "未知";
+  return new Date(unixSecs * 1000).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function localeLabel(locale: string): string {
   switch (locale) {
     case "ja_JP.UTF-8":
@@ -328,5 +464,43 @@ export function localeLabel(locale: string): string {
       return "英文 (en_US)";
     default:
       return locale;
+  }
+}
+
+export function runnerModeLabel(mode: string): string {
+  switch (mode) {
+    case "proton":
+      return "GE-Proton";
+    case "native_nwjs":
+      return "原生 NW.js";
+    case "native_easyrpg":
+      return "原生 EasyRPG";
+    case "native_mkxp_z":
+      return "原生 mkxp-z";
+    case "native_renpy":
+      return "原生 Ren'Py";
+    default:
+      return mode;
+  }
+}
+
+export function runtimeKindLabel(kind: string): string {
+  switch (kind) {
+    case "umu":
+      return "启动调度器（umu-launcher）";
+    case "proton":
+      return "兼容层（GE-Proton）";
+    case "font":
+      return "开源中日文字体（Noto Sans CJK）";
+    case "nwjs":
+      return "原生引擎（NW.js）";
+    case "easyrpg":
+      return "原生引擎（EasyRPG Player）";
+    case "mkxp_z":
+      return "原生引擎（mkxp-z）";
+    case "renpy":
+      return "原生引擎（Ren'Py SDK）";
+    default:
+      return kind;
   }
 }

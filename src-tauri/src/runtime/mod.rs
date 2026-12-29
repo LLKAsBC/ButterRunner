@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bzip2::read::BzDecoder;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use reqwest::{Client, Proxy};
@@ -25,7 +26,7 @@ const USER_AGENT: &str = "ButterRunner/0.1.0 (+https://github.com/ButterRunner)"
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteRuntimeInfo {
     pub id: String,
-    pub kind: String, // "umu" | "proton" | "font"
+    pub kind: String, // "umu" | "proton" | "font" | "nwjs" | "easyrpg" | "mkxp_z" | "renpy"
     pub name: String,
     pub version: String,
     pub description: String,
@@ -39,6 +40,10 @@ pub struct RemoteRuntimeInfo {
     pub installed: bool,
     pub is_default: bool,
     pub upstream_verified: bool,
+    #[serde(default)]
+    pub manual_only: bool,
+    #[serde(default)]
+    pub manual_guide_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,6 +80,21 @@ struct GhAsset {
     #[serde(default)]
     size: u64,
     digest: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NwjsVersionsIndex {
+    stable: Option<String>,
+    latest: Option<String>,
+    #[serde(default)]
+    versions: Vec<NwjsVersionEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NwjsVersionEntry {
+    version: String,
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 impl RuntimeManager {
@@ -136,8 +156,23 @@ impl RuntimeManager {
             Ok(mut items) => results.append(&mut items),
             Err(e) => errors.push(format!("Noto Sans CJK: {}", e)),
         }
+        match fetch_nwjs_releases(&client, &installed_map).await {
+            Ok(mut items) => results.append(&mut items),
+            Err(e) => errors.push(format!("NW.js: {}", e)),
+        }
+        match fetch_easyrpg_releases(&client, &installed_map).await {
+            Ok(mut items) => results.append(&mut items),
+            Err(e) => errors.push(format!("EasyRPG Player: {}", e)),
+        }
+        match fetch_renpy_releases(&client, &installed_map).await {
+            Ok(mut items) => results.append(&mut items),
+            Err(e) => errors.push(format!("Ren'Py SDK: {}", e)),
+        }
 
-        if results.is_empty() && !errors.is_empty() {
+        // mkxp-z only distributes Linux binaries via GitHub Actions artifacts (requires login).
+        results.push(mkxp_z_manual_entry(&installed_map));
+
+        if results.len() == 1 && !errors.is_empty() {
             return Err(AppError::Other(format!(
                 "无法获取上游组件列表（可在设置中配置代理后重试）: {}",
                 errors.join("；")
@@ -160,7 +195,6 @@ impl RuntimeManager {
         db: &Database,
         runtime_id: &str,
     ) -> AppResult<InstalledRuntime> {
-        // Resolve from cache or refresh catalog
         let info = {
             let cached = self
                 .catalog_cache
@@ -177,6 +211,13 @@ impl RuntimeManager {
                 }
             }
         };
+
+        if info.manual_only {
+            return Err(AppError::InvalidInput(format!(
+                "{} 上游仅通过需登录的 GitHub Actions 发布，请点击“下载指引”获取后使用“导入本地运行时”。",
+                info.name
+            )));
+        }
 
         let settings = db.get_app_settings()?;
         let client = Self::build_http_client(&settings)?;
@@ -227,7 +268,13 @@ impl RuntimeManager {
             Ok(h) => h,
             Err(e) => {
                 let _ = fs::remove_file(&part_path);
-                emit("failed", format!("校验失败: {}", e), downloaded_size, info.size_bytes, 0);
+                emit(
+                    "failed",
+                    format!("校验失败: {}", e),
+                    downloaded_size,
+                    info.size_bytes,
+                    0,
+                );
                 return Err(e);
             }
         };
@@ -236,7 +283,7 @@ impl RuntimeManager {
 
         emit(
             "extracting",
-            format!("正在解压安装 {}…", info.name),
+            format!("正在安装 {}…", info.name),
             downloaded_size,
             downloaded_size,
             0,
@@ -261,9 +308,7 @@ impl RuntimeManager {
 
         let extract_result = tokio::task::spawn_blocking(move || {
             extract_runtime_archive(&archive_clone, &asset_name_clone, &staging_clone)?;
-            if kind_clone == "umu" {
-                mark_umu_run_executable(&staging_clone)?;
-            }
+            mark_runtime_binaries_executable(&kind_clone, &staging_clone)?;
             Ok::<(), AppError>(())
         })
         .await
@@ -272,7 +317,13 @@ impl RuntimeManager {
         if let Err(e) = extract_result {
             let _ = fs::remove_dir_all(&staging_dir);
             let _ = fs::remove_file(&final_archive);
-            emit("failed", format!("解压失败: {}", e), downloaded_size, downloaded_size, 0);
+            emit(
+                "failed",
+                format!("安装失败: {}", e),
+                downloaded_size,
+                downloaded_size,
+                0,
+            );
             return Err(e);
         }
 
@@ -289,7 +340,13 @@ impl RuntimeManager {
                 let _ = fs::rename(&backup_dir, &target_dir);
             }
             let _ = fs::remove_file(&final_archive);
-            emit("failed", format!("安装切换失败: {}", e), downloaded_size, downloaded_size, 0);
+            emit(
+                "failed",
+                format!("安装切换失败: {}", e),
+                downloaded_size,
+                downloaded_size,
+                0,
+            );
             return Err(e.into());
         }
         let _ = fs::remove_dir_all(&backup_dir);
@@ -312,7 +369,6 @@ impl RuntimeManager {
 
         db.upsert_runtime(&record)?;
         if info.kind == "font" {
-            // Ensure existing prefixes re-link newly installed fonts on next launch.
             let _ = db.reset_all_prefix_fonts_linked();
         }
 
@@ -327,11 +383,78 @@ impl RuntimeManager {
         Ok(record)
     }
 
+    pub fn register_local_runtime(
+        &self,
+        db: &Database,
+        kind: &str,
+        name: &str,
+        version: &str,
+        path_str: &str,
+    ) -> AppResult<InstalledRuntime> {
+        let valid_kinds = ["umu", "proton", "font", "nwjs", "easyrpg", "mkxp_z", "renpy"];
+        if !valid_kinds.contains(&kind) {
+            return Err(AppError::InvalidInput(format!("不支持的运行时类型: {}", kind)));
+        }
+        let raw_path = PathBuf::from(path_str.trim());
+        if !raw_path.exists() {
+            return Err(AppError::NotFound(format!("本地路径不存在: {}", raw_path.display())));
+        }
+
+        let effective = if raw_path.is_dir() {
+            resolve_effective_install_path(kind, &raw_path)
+        } else {
+            raw_path.clone()
+        };
+
+        if effective.is_file() && kind != "font" && kind != "proton" {
+            let mut perms = fs::metadata(&effective)?.permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            let _ = fs::set_permissions(&effective, perms);
+        }
+
+        let size_bytes = if raw_path.is_file() {
+            fs::metadata(&raw_path).map(|m| m.len() as i64).unwrap_or(0)
+        } else {
+            0
+        };
+
+        let clean_ver = if version.trim().is_empty() {
+            "local".to_string()
+        } else {
+            version.trim().to_string()
+        };
+        let clean_name = if name.trim().is_empty() {
+            format!("{} ({})", kind, clean_ver)
+        } else {
+            name.trim().to_string()
+        };
+        let id = format!("{}-local-{}", kind, &uuid::Uuid::new_v4().to_string()[..8]);
+
+        let record = InstalledRuntime {
+            id,
+            kind: kind.to_string(),
+            name: clean_name,
+            version: clean_ver,
+            install_path: effective.to_string_lossy().to_string(),
+            source_url: None,
+            sha256: None,
+            size_bytes,
+            is_default: true,
+            installed_at: now_unix(),
+        };
+        db.upsert_runtime(&record)?;
+        if kind == "font" {
+            let _ = db.reset_all_prefix_fonts_linked();
+        }
+        Ok(record)
+    }
+
     pub fn uninstall_runtime(&self, paths: &AppPaths, db: &Database, id: &str) -> AppResult<()> {
         let existing = db
             .delete_runtime(id)?
             .ok_or_else(|| AppError::NotFound(format!("未找到已安装组件: {}", id)))?;
 
+        // Only delete directories managed by ButterRunner; never delete user-imported external paths.
         let parent = if existing.kind == "font" {
             &paths.fonts_dir
         } else {
@@ -367,11 +490,7 @@ async fn fetch_umu_releases(
     let releases: Vec<GhRelease> = client.get(url).send().await?.error_for_status()?.json().await?;
     let mut out = Vec::new();
     for rel in releases.into_iter().filter(|r| !r.draft && !r.prerelease) {
-        if let Some(asset) = rel
-            .assets
-            .iter()
-            .find(|a| a.name.ends_with("-zipapp.tar"))
-        {
+        if let Some(asset) = rel.assets.iter().find(|a| a.name.ends_with("-zipapp.tar")) {
             let id = format!("umu-launcher-{}", rel.tag_name);
             let inst = installed.get(&id);
             let (checksum_kind, expected_digest) = match parse_github_digest(&asset.digest) {
@@ -395,6 +514,8 @@ async fn fetch_umu_releases(
                 installed: inst.is_some(),
                 is_default: inst.is_some_and(|i| i.is_default),
                 upstream_verified: verified,
+                manual_only: false,
+                manual_guide_url: None,
             });
             break;
         }
@@ -410,7 +531,6 @@ async fn fetch_ge_proton_releases(
     let releases: Vec<GhRelease> = client.get(url).send().await?.error_for_status()?.json().await?;
     let mut out = Vec::new();
     for rel in releases.into_iter().filter(|r| !r.draft && !r.prerelease) {
-        // Strictly pick x86_64 archive (exclude aarch64/arm64).
         let asset = rel.assets.iter().find(|a| {
             let n = a.name.to_ascii_lowercase();
             n.ends_with(".tar.gz")
@@ -456,6 +576,8 @@ async fn fetch_ge_proton_releases(
             installed: inst.is_some(),
             is_default: inst.is_some_and(|i| i.is_default),
             upstream_verified: verified,
+            manual_only: false,
+            manual_guide_url: None,
         });
         if out.len() >= 3 {
             break;
@@ -468,7 +590,6 @@ async fn fetch_noto_cjk_releases(
     client: &Client,
     installed: &HashMap<String, InstalledRuntime>,
 ) -> AppResult<Vec<RemoteRuntimeInfo>> {
-    // Note: /releases/latest may point to Serif releases, so filter tags starting with "Sans".
     let url = "https://api.github.com/repos/notofonts/noto-cjk/releases?per_page=10";
     let releases: Vec<GhRelease> = client.get(url).send().await?.error_for_status()?.json().await?;
     let mut out = Vec::new();
@@ -511,10 +632,158 @@ async fn fetch_noto_cjk_releases(
             installed: inst.is_some(),
             is_default: inst.is_some_and(|i| i.is_default),
             upstream_verified: verified,
+            manual_only: false,
+            manual_guide_url: None,
         });
         break;
     }
     Ok(out)
+}
+
+async fn fetch_nwjs_releases(
+    client: &Client,
+    installed: &HashMap<String, InstalledRuntime>,
+) -> AppResult<Vec<RemoteRuntimeInfo>> {
+    let idx: NwjsVersionsIndex = client
+        .get("https://nwjs.io/versions.json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let ver = idx
+        .stable
+        .or(idx.latest)
+        .or_else(|| idx.versions.first().map(|v| v.version.clone()))
+        .ok_or_else(|| AppError::NotFound("无法从 nwjs.io 获取稳定版本号".into()))?;
+    let asset_name = format!("nwjs-{}-linux-x64.tar.gz", ver);
+    let download_url = format!("https://dl.nwjs.io/{}/{}", ver, asset_name);
+    let checksum_url = format!("https://dl.nwjs.io/{}/SHASUMS256.txt", ver);
+    let id = format!("nwjs-{}", ver.trim_start_matches('v'));
+    let inst = installed.get(&id);
+
+    Ok(vec![RemoteRuntimeInfo {
+        id,
+        kind: "nwjs".into(),
+        name: format!("NW.js {} (Linux x64)", ver),
+        version: ver,
+        description: "用于原生直跑无汉化 RPG Maker MV / MZ 游戏（低功耗、秒开）".into(),
+        asset_name,
+        download_url,
+        checksum_url: Some(checksum_url),
+        checksum_kind: Some("sha256".into()),
+        expected_digest: None,
+        size_bytes: 0,
+        published_at: None,
+        installed: inst.is_some(),
+        is_default: inst.is_some_and(|i| i.is_default),
+        upstream_verified: true,
+        manual_only: false,
+        manual_guide_url: None,
+    }])
+}
+
+async fn fetch_easyrpg_releases(
+    client: &Client,
+    installed: &HashMap<String, InstalledRuntime>,
+) -> AppResult<Vec<RemoteRuntimeInfo>> {
+    let url = "https://api.github.com/repos/EasyRPG/Player/releases?per_page=3";
+    let releases: Vec<GhRelease> = client.get(url).send().await?.error_for_status()?.json().await?;
+    let Some(rel) = releases.into_iter().find(|r| !r.draft && !r.prerelease) else {
+        return Ok(Vec::new());
+    };
+    let tag = rel.tag_name;
+    let asset_name = format!("easyrpg-player-{}-anylinux-x86_64.AppImage", tag);
+    let download_url = format!("https://easyrpg.org/downloads/player/{}/{}", tag, asset_name);
+    let id = format!("easyrpg-{}", tag);
+    let inst = installed.get(&id);
+
+    Ok(vec![RemoteRuntimeInfo {
+        id,
+        kind: "easyrpg".into(),
+        name: format!("EasyRPG Player {} (AppImage)", tag),
+        version: tag,
+        description: "用于原生直跑 RPG Maker 2000 / 2003 游戏（支持编码参数与开源字库）".into(),
+        asset_name,
+        download_url,
+        checksum_url: None,
+        checksum_kind: None,
+        expected_digest: None,
+        size_bytes: 0,
+        published_at: rel.published_at,
+        installed: inst.is_some(),
+        is_default: inst.is_some_and(|i| i.is_default),
+        upstream_verified: false,
+        manual_only: false,
+        manual_guide_url: None,
+    }])
+}
+
+async fn fetch_renpy_releases(
+    client: &Client,
+    installed: &HashMap<String, InstalledRuntime>,
+) -> AppResult<Vec<RemoteRuntimeInfo>> {
+    let url = "https://api.github.com/repos/renpy/renpy/releases?per_page=3";
+    let releases: Vec<GhRelease> = client.get(url).send().await?.error_for_status()?.json().await?;
+    let mut out = Vec::new();
+    for rel in releases.into_iter().filter(|r| !r.draft && !r.prerelease) {
+        let asset = rel.assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with("-sdk.tar.bz2") && !n.contains("sdkarm")
+        });
+        let Some(asset) = asset else { continue };
+        let (checksum_kind, expected_digest) = match parse_github_digest(&asset.digest) {
+            Some((k, h)) => (Some(k), Some(h)),
+            None => (None, None),
+        };
+        let verified = expected_digest.is_some();
+        let id = format!("renpy-sdk-{}", rel.tag_name.to_ascii_lowercase());
+        let inst = installed.get(&id);
+        out.push(RemoteRuntimeInfo {
+            id,
+            kind: "renpy".into(),
+            name: format!("Ren'Py SDK {}", rel.tag_name),
+            version: rel.tag_name.clone(),
+            description: "用于原生直跑未自带 Linux 启动脚本的 Ren'Py 游戏（自带 .sh 的游戏无需下载）".into(),
+            asset_name: asset.name.clone(),
+            download_url: asset.browser_download_url.clone(),
+            checksum_url: None,
+            checksum_kind,
+            expected_digest,
+            size_bytes: asset.size,
+            published_at: rel.published_at,
+            installed: inst.is_some(),
+            is_default: inst.is_some_and(|i| i.is_default),
+            upstream_verified: verified,
+            manual_only: false,
+            manual_guide_url: None,
+        });
+        break;
+    }
+    Ok(out)
+}
+
+fn mkxp_z_manual_entry(installed: &HashMap<String, InstalledRuntime>) -> RemoteRuntimeInfo {
+    let any_installed = installed.values().find(|r| r.kind == "mkxp_z");
+    RemoteRuntimeInfo {
+        id: "mkxp-z-manual".into(),
+        kind: "mkxp_z".into(),
+        name: "mkxp-z (Linux x86_64)".into(),
+        version: "Actions CI".into(),
+        description: "用于原生直跑 RPG Maker XP / VX / VXAce 游戏。上游仅通过需登录 GitHub 的 Actions 发布，下载解压后请点“导入本地运行时”注册。".into(),
+        asset_name: "mkxp-z (手动下载)".into(),
+        download_url: String::new(),
+        checksum_url: None,
+        checksum_kind: None,
+        expected_digest: None,
+        size_bytes: 0,
+        published_at: None,
+        installed: any_installed.is_some(),
+        is_default: any_installed.is_some_and(|i| i.is_default),
+        upstream_verified: false,
+        manual_only: true,
+        manual_guide_url: Some("https://github.com/mkxp-z/mkxp-z/actions?query=branch%3Adev".into()),
+    }
 }
 
 async fn download_stream<F>(
@@ -561,31 +830,53 @@ where
     Ok(downloaded)
 }
 
+pub fn parse_checksum_for_asset(sum_text: &str, asset_name: &str) -> Option<String> {
+    let lines: Vec<&str> = sum_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    // Single-line checksum files (e.g. GE-Proton `.sha512sum`).
+    if lines.len() == 1 {
+        return lines[0].split_whitespace().next().map(|s| s.to_ascii_lowercase());
+    }
+    // Multi-line checksum files (e.g. NW.js `SHASUMS256.txt`): match exact asset filename.
+    for line in &lines {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(file) = parts.next() else { continue };
+        let clean = file.trim_start_matches('*');
+        if clean == asset_name || clean.ends_with(&format!("/{}", asset_name)) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
 async fn verify_download(
     client: &Client,
     info: &RemoteRuntimeInfo,
     file_path: &Path,
 ) -> AppResult<String> {
     let path_clone = file_path.to_path_buf();
-    let (sha256_hex, sha512_hex) = tokio::task::spawn_blocking(move || -> AppResult<(String, String)> {
-        let mut f = File::open(&path_clone)?;
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut h256 = Sha256::new();
-        let mut h512 = Sha512::new();
-        loop {
-            let n = io::Read::read(&mut f, &mut buf)?;
-            if n == 0 {
-                break;
+    let (sha256_hex, sha512_hex) =
+        tokio::task::spawn_blocking(move || -> AppResult<(String, String)> {
+            let mut f = File::open(&path_clone)?;
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut h256 = Sha256::new();
+            let mut h512 = Sha512::new();
+            loop {
+                let n = io::Read::read(&mut f, &mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                h256.update(&buf[..n]);
+                h512.update(&buf[..n]);
             }
-            h256.update(&buf[..n]);
-            h512.update(&buf[..n]);
-        }
-        Ok((hex::encode(h256.finalize()), hex::encode(h512.finalize())))
-    })
-    .await
-    .map_err(|e| AppError::Other(format!("校验线程异常: {}", e)))??;
+            Ok((hex::encode(h256.finalize()), hex::encode(h512.finalize())))
+        })
+        .await
+        .map_err(|e| AppError::Other(format!("校验线程异常: {}", e)))??;
 
-    // 1. Check .sha512sum file if upstream provides one (e.g. GE-Proton).
     if let Some(ref sum_url) = info.checksum_url {
         let sum_text = client
             .get(sum_url)
@@ -594,21 +885,19 @@ async fn verify_download(
             .error_for_status()?
             .text()
             .await?;
-        let expected_sha512 = sum_text
-            .split_whitespace()
-            .next()
-            .map(|s| s.to_ascii_lowercase())
-            .ok_or_else(|| AppError::ChecksumMismatch("上游校验文件内容为空".into()))?;
-        if sha512_hex != expected_sha512 {
+        let expected = parse_checksum_for_asset(&sum_text, &info.asset_name)
+            .ok_or_else(|| AppError::ChecksumMismatch("未能从上游校验文件中匹配目标文件名".into()))?;
+        let is_sha512 = info.checksum_kind.as_deref() == Some("sha512") || expected.len() == 128;
+        let actual = if is_sha512 { &sha512_hex } else { &sha256_hex };
+        if actual != &expected {
             return Err(AppError::ChecksumMismatch(format!(
-                "SHA-512 不匹配：期望 {}…，实际 {}…",
-                &expected_sha512[..expected_sha512.len().min(12)],
-                &sha512_hex[..12]
+                "摘要不匹配：期望 {}…，实际 {}…",
+                &expected[..expected.len().min(12)],
+                &actual[..actual.len().min(12)]
             )));
         }
     }
 
-    // 2. Check GitHub asset digest if present.
     if let (Some(kind), Some(expected)) = (&info.checksum_kind, &info.expected_digest) {
         let expected_lower = expected.to_ascii_lowercase();
         if kind == "sha256" && sha256_hex != expected_lower {
@@ -631,10 +920,22 @@ async fn verify_download(
 
 fn extract_runtime_archive(archive_path: &Path, asset_name: &str, dest_dir: &Path) -> AppResult<()> {
     let lower = asset_name.to_ascii_lowercase();
-    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+    if lower.ends_with(".appimage") {
+        let out = dest_dir.join(asset_name);
+        fs::copy(archive_path, &out)?;
+        let mut perms = fs::metadata(&out)?.permissions();
+        perms.set_mode(perms.mode() | 0o755);
+        fs::set_permissions(&out, perms)?;
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         let f = File::open(archive_path)?;
         let gz = GzDecoder::new(f);
         let mut ar = Archive::new(gz);
+        ar.set_preserve_permissions(true);
+        ar.unpack(dest_dir)?;
+    } else if lower.ends_with(".tar.bz2") || lower.ends_with(".tbz2") {
+        let f = File::open(archive_path)?;
+        let bz = BzDecoder::new(f);
+        let mut ar = Archive::new(bz);
         ar.set_preserve_permissions(true);
         ar.unpack(dest_dir)?;
     } else if lower.ends_with(".tar") {
@@ -670,9 +971,22 @@ fn extract_runtime_archive(archive_path: &Path, asset_name: &str, dest_dir: &Pat
     Ok(())
 }
 
-fn mark_umu_run_executable(dir: &Path) -> AppResult<()> {
+fn mark_runtime_binaries_executable(kind: &str, dir: &Path) -> AppResult<()> {
+    let target_names: &[&str] = match kind {
+        "umu" => &["umu-run"],
+        "nwjs" => &["nw"],
+        "renpy" => &["renpy.sh"],
+        "mkxp_z" => &["mkxp-z", "mkxp-z.x86_64", "mkxp-z-linux"],
+        "easyrpg" => &["easyrpg-player"],
+        _ => return Ok(()),
+    };
     for entry in WalkDir::new(dir).max_depth(4).into_iter().flatten() {
-        if entry.file_type().is_file() && entry.file_name().to_string_lossy() == "umu-run" {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy();
+        let lower = name.to_ascii_lowercase();
+        if target_names.iter().any(|t| *t == lower) || lower.ends_with(".appimage") {
             let mut perms = fs::metadata(entry.path())?.permissions();
             perms.set_mode(perms.mode() | 0o755);
             fs::set_permissions(entry.path(), perms)?;
@@ -683,24 +997,40 @@ fn mark_umu_run_executable(dir: &Path) -> AppResult<()> {
 
 fn resolve_effective_install_path(kind: &str, target_dir: &Path) -> PathBuf {
     match kind {
-        "umu" => {
-            for entry in WalkDir::new(target_dir).max_depth(4).into_iter().flatten() {
-                if entry.file_type().is_file() && entry.file_name().to_string_lossy() == "umu-run" {
-                    return entry.path().to_path_buf();
-                }
-            }
-            target_dir.to_path_buf()
-        }
-        "proton" => {
-            for entry in WalkDir::new(target_dir).max_depth(3).into_iter().flatten() {
-                if entry.file_type().is_file() && entry.file_name().to_string_lossy() == "proton" {
-                    if let Some(parent) = entry.path().parent() {
-                        return parent.to_path_buf();
-                    }
-                }
-            }
-            target_dir.to_path_buf()
-        }
+        "umu" => find_first_matching_file(target_dir, 4, |n| n == "umu-run")
+            .unwrap_or_else(|| target_dir.to_path_buf()),
+        "proton" => find_first_matching_file(target_dir, 3, |n| n == "proton")
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| target_dir.to_path_buf()),
+        "nwjs" => find_first_matching_file(target_dir, 3, |n| n == "nw")
+            .unwrap_or_else(|| target_dir.to_path_buf()),
+        "easyrpg" => find_first_matching_file(target_dir, 3, |n| {
+            let l = n.to_ascii_lowercase();
+            l == "easyrpg-player" || l.ends_with(".appimage")
+        })
+        .unwrap_or_else(|| target_dir.to_path_buf()),
+        "renpy" => find_first_matching_file(target_dir, 3, |n| n == "renpy.sh")
+            .unwrap_or_else(|| target_dir.to_path_buf()),
+        "mkxp_z" => find_first_matching_file(target_dir, 3, |n| {
+            let l = n.to_ascii_lowercase();
+            l == "mkxp-z" || l.starts_with("mkxp-z.") || l.starts_with("mkxp-z-")
+        })
+        .unwrap_or_else(|| target_dir.to_path_buf()),
         _ => target_dir.to_path_buf(),
     }
+}
+
+fn find_first_matching_file<F>(dir: &Path, max_depth: usize, pred: F) -> Option<PathBuf>
+where
+    F: Fn(&str) -> bool,
+{
+    for entry in WalkDir::new(dir).max_depth(max_depth).into_iter().flatten() {
+        if entry.file_type().is_file() {
+            let name = entry.file_name().to_string_lossy();
+            if pred(&name) {
+                return Some(entry.path().to_path_buf());
+            }
+        }
+    }
+    None
 }

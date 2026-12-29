@@ -16,6 +16,7 @@ import {
   GameLogEvent,
   GameStatusEvent,
   GameSummary,
+  LaunchOptions,
   RuntimeProgressEvent,
 } from "./lib/api";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -100,11 +101,11 @@ export default function App() {
     };
   }, [refreshGames]);
 
-  async function handleLaunchGame(gameId: string) {
+  async function handleLaunchGame(gameId: string, options?: LaunchOptions) {
     setToastError(null);
     setLiveLogsMap((prev) => ({ ...prev, [gameId]: [] }));
     try {
-      await api.launchGame(gameId);
+      await api.launchGame(gameId, options);
       setRunningIds((prev) => new Set(prev).add(gameId));
     } catch (e) {
       const parsed = parseIpcError(e);
@@ -198,7 +199,7 @@ export default function App() {
         </nav>
 
         <div className="border-t border-slate-800/80 px-2 pt-3 text-[11px] text-slate-500">
-          <div>阶段 1 MVP · GPL-3.0</div>
+          <div>阶段 2 · GPL-3.0</div>
           <div className="mt-0.5">
             {runningIds.size > 0 ? `正在运行 ${runningIds.size} 款游戏` : "当前无运行中游戏"}
           </div>
