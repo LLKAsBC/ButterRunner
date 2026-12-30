@@ -23,7 +23,7 @@ distrobox enter tauri-dev -- env "PROJECT_DIR=$PROJECT_DIR" "${PROXY_ARGS[@]}" "
   npx tauri build --bundles appimage "$@"
 ' _ "$@"
 
-# 2. Generate SHA-256 checksum alongside the latest AppImage artifact.
+# 2. Copy the latest AppImage artifact into <project_root>/release/.
 BUNDLE_DIR="$PROJECT_DIR/src-tauri/target/release/bundle/appimage"
 APPIMAGE_PATH="$(ls -1t "$BUNDLE_DIR"/*.AppImage 2>/dev/null | head -n 1 || true)"
 if [ -z "$APPIMAGE_PATH" ]; then
@@ -31,11 +31,11 @@ if [ -z "$APPIMAGE_PATH" ]; then
   exit 1
 fi
 
-(
-  cd "$BUNDLE_DIR"
-  sha256sum "$(basename "$APPIMAGE_PATH")" > "$(basename "$APPIMAGE_PATH").sha256"
-)
+RELEASE_DIR="$PROJECT_DIR/release"
+mkdir -p "$RELEASE_DIR"
+DEST_PATH="$RELEASE_DIR/$(basename "$APPIMAGE_PATH")"
+cp -f "$APPIMAGE_PATH" "$DEST_PATH"
 
-SIZE_HUMAN="$(du -h "$APPIMAGE_PATH" | cut -f1)"
-echo "构建完成：$APPIMAGE_PATH ($SIZE_HUMAN)"
-echo "校验文件：${APPIMAGE_PATH}.sha256"
+SIZE_HUMAN="$(du -h "$DEST_PATH" | cut -f1)"
+echo "构建完成：$DEST_PATH ($SIZE_HUMAN)"
+echo "原始产物：$APPIMAGE_PATH"

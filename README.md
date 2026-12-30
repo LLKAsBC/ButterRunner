@@ -26,7 +26,7 @@
 ## 简明使用教程
 
 ### 第 1 步：下载与启动
-从 **[Releases](https://github.com/LLKAsBC/ButterRunner/releases)** 下载 `ButterRunner_1.0.0_amd64.AppImage`（可同时下载 `.sha256` 校验完整性）：
+从 **[Releases](https://github.com/LLKAsBC/ButterRunner/releases)** 下载 `ButterRunner_1.0.0_amd64.AppImage`：
 
 ```bash
 chmod +x ButterRunner_1.0.0_amd64.AppImage
@@ -99,7 +99,7 @@ chmod +x ButterRunner_1.0.0_amd64.AppImage
 npm install
 python3 scripts/validate-recipes.py   # 校验引擎配方库
 ./scripts/dev-linux.sh                # 开发调试（通过 XDG_*_HOME 隔离到 .devdata/）
-./scripts/build-linux.sh              # 本地构建 AppImage 并生成 .sha256 校验文件
+./scripts/build-linux.sh              # 本地构建 AppImage 并复制到 release/
 ```
 
 如需走本地代理下载依赖：
@@ -107,7 +107,7 @@ python3 scripts/validate-recipes.py   # 校验引擎配方库
 HTTPS_PROXY=http://127.0.0.1:7897 HTTP_PROXY=http://127.0.0.1:7897 ./scripts/build-linux.sh
 ```
 
-> 产物输出位于 `src-tauri/target/release/bundle/appimage/`。本项目仅本地手动打包并上传 GitHub Release。
+> 成品自动复制到 `release/`（原始产物位于 `src-tauri/target/release/bundle/appimage/`）。本项目仅本地手动打包并上传 GitHub Release。
 
 ---
 
