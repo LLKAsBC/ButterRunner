@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_appimagedesk_xdg_portable_vars() {
+    fn preserves_xdg_base_dir_vars() {
         for xdg in [
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",

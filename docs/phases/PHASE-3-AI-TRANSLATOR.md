@@ -64,7 +64,7 @@
 
 ### 3.3 本地免费 ONNX OCR 引擎（`src-tauri/src/translator/ocr.rs`）
 - 基于 Rust `ort`（ONNX Runtime）在进程内直接推理，零宿主机 Python 环境依赖。
-- 模型通过阶段 1 的运行时管家按需下载到当前数据目录 `models/ocr/`（便携模式下位于 `<portable_root>/data/models/ocr/`，标准 XDG 下位于 `~/.local/share/ButterRunner/models/ocr/`，支持 SHA-256 校验与代理）：
+- 模型通过阶段 1 的运行时管家按需下载到当前数据目录 `models/ocr/`（默认位于 `~/.local/share/ButterRunner/models/ocr/`，随 `XDG_DATA_HOME` 重定向，支持 SHA-256 校验与代理）：
   - 默认推荐：`RapidOCR / PaddleOCR`（轻量日文 / 英文 / 中文 ONNX 模型组合，CPU 即可毫秒～百毫秒级识别）。
   - 进阶可选：`Manga-OCR` ONNX（适合日文竖排/艺术字体对话框）。
 - 支持文本后处理：合并对话框多行换行、清理常见 OCR 噪点字符、区分“说话人框”和“台词框”输出。

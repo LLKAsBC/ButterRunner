@@ -347,17 +347,7 @@ export interface AppSettingsPatch {
   default_extract_dir?: string;
 }
 
-export type StorageMode =
-  | "app_image_desk"
-  | "portable_sibling"
-  | "portable_explicit"
-  | "dev_local"
-  | "standard_xdg";
-
 export interface AppPaths {
-  mode: StorageMode;
-  mode_label: string;
-  portable_root: string | null;
   config_dir: string;
   config_file: string;
   data_dir: string;
@@ -378,7 +368,6 @@ export interface AppPaths {
   downloads_dir: string;
   extract_tmp_dir: string;
   launch_configs_dir: string;
-  legacy_xdg_db_detected: string | null;
 }
 
 export const api = {

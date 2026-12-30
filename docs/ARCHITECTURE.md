@@ -36,7 +36,7 @@
 
 ### 架构关键决策
 - **低内存占用**：相比 Electron，Tauri v2 复用系统 WebKitGTK，待机与后台驻留时大幅减少内存消耗，把资源留给游戏和本地 OCR。
-- **AGPL 边界清晰**：所有外部运行时（`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py`）均放在当前数据目录 `runtimes/`（便携模式下为 `<portable_root>/data/runtimes/`，标准 XDG 下为 `~/.local/share/ButterRunner/runtimes/`），通过标准命令行子进程调度，不与主程序二进制静态链接。
+- **AGPL 边界清晰**：所有外部运行时（`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py`）均放在当前数据目录 `runtimes/`（默认 `~/.local/share/ButterRunner/runtimes/`，随 `XDG_DATA_HOME` 重定向），通过标准命令行子进程调度，不与主程序二进制静态链接。
 - **配方数据驱动**：引擎指纹、忽略 exe 规则、默认环境变量与播片修复预设全部外置在 `recipes/*.json`，便于社区提 PR 扩展，无需重编主程序。
 
 ## 2. 推荐项目目录结构
@@ -108,7 +108,7 @@ ButterRunner/
 
 ## 3. XDG 运行数据目录规划
 
-遵循 **AppImage 自动便携优先**（兼容 AppImageDesk，`<portable_root>/{config,data,cache,state}/`，WebView 缓存位于 `data/webview/`），非 AppImage 发行版回退 Linux XDG Base Directory 规范，不向 AppImage 只读挂载点写入数据：
+严格遵循 **Linux XDG Base Directory 规范**，不内置应用级便携模式，便携隔离交由 AppImageDesk 等外部工具通过标准 `XDG_*_HOME` 环境变量托管（WebView 缓存位于 `$XDG_DATA_HOME/ButterRunner/webview`），不向 AppImage 只读挂载点写入数据：
 
 | 路径 | 用途 | 清理安全性 |
 | :--- | :--- | :--- |

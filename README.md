@@ -2,7 +2,7 @@
 
 **ButterRunner** 是一款面向 **Linux 桌面与掌机（Steam Deck / Bazzite / Arch / Fedora / Ubuntu 等）** 的开源 Windows 游戏启动器，重点面向视觉小说、Galgame 与同人 RPG。
 
-它不重新造兼容层，而是调用 `umu-launcher`、`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py` 等成熟开源组件，把防乱码解压、缺字修复、MTool 伴随启动、Wayland 屏幕翻译和存档备份放进一个便携的桌面应用里。
+它不重新造兼容层，而是调用 `umu-launcher`、`GE-Proton`、`NW.js`、`EasyRPG`、`mkxp-z`、`Ren'Py` 等成熟开源组件，把防乱码解压、缺字修复、MTool 伴随启动、Wayland 屏幕翻译和存档备份放进一个轻量的桌面应用里。
 
 > 本软件永久免费开源（**GNU AGPL-3.0**），官方唯一仓库：`https://github.com/LLKAsBC/ButterRunner`。如果你在非官方渠道付费购得本软件，请申请退款并从官方仓库获取免费版本。
 
@@ -19,13 +19,13 @@
   2. **托管本地迷你大模型**：`llama-server` + GGUF，可选强制纯 CPU（0 显存）；
   3. **纯 CPU 离线 ONNX 极速机翻**：`NLLB-200` 量化模型直译（0 显存），自动保留词典人名与五十音假名速查。
 - **存档与翻译记忆备份**：自动定位游戏存档，支持导出 `.brbackup.zip`（含存档、人名词典、可选历史记录与识别框配置，不含 API Key）。恢复前先预览清单并自动留存 `pre-restore` 回滚备份，不会覆盖已锁定的译名。
-- **默认自动便携（兼容 AppImageDesk）**：所有配置、数据库、运行时、沙盒与 WebView 缓存均收拢在便携目录内，不往主目录散落文件。
+- **标准 Linux XDG 目录**：配置、数据库、运行时、沙盒与 WebView 缓存统一遵循 XDG Base Directory 规范（`~/.config/ButterRunner`、`~/.local/share/ButterRunner`、`~/.cache/ButterRunner`、`~/.local/state/ButterRunner`）。如需便携隔离，可交由 **AppImageDesk** 等外部管理器通过标准 `XDG_*_HOME` 环境变量重定向。
 
 ---
 
 ## 简明使用教程
 
-### 第 1 步：下载与便携启动
+### 第 1 步：下载与启动
 从 **[Releases](https://github.com/LLKAsBC/ButterRunner/releases)** 下载 `ButterRunner_1.0.0_amd64.AppImage`（可同时下载 `.sha256` 校验完整性）：
 
 ```bash
@@ -33,12 +33,9 @@ chmod +x ButterRunner_1.0.0_amd64.AppImage
 ./ButterRunner_1.0.0_amd64.AppImage
 ```
 
-数据目录自动按以下优先级决定（无需手动配置）：
-1. 命令行 `--root <目录>` 或环境变量 `BUTTER_RUNNER_PORTABLE_DIR`；
-2. 若使用 **AppImageDesk** 整理（同级存在 `appimagedesk.app.json` 或 `XDG_DATA_HOME` 已指向同级 `data/`），直接复用该目录的 `config/ data/ cache/ state/`，不会套娃；
-3. 独立裸跑 AppImage 时，自动在同级目录创建同名文件夹 `ButterRunner/`，内部同样为 `config/ data/ cache/ state/`（其中 WebView 缓存放在 `data/webview/`）。
-
-> 如果便携目录没有写权限，程序会直接报错退出，不会静默写入主目录。
+数据目录严格遵循 Linux XDG Base Directory 规范：
+- 默认位于 `~/.config/ButterRunner`（配置）、`~/.local/share/ButterRunner`（数据库、运行时、沙盒与 WebView 缓存）、`~/.cache/ButterRunner`（缓存）与 `~/.local/state/ButterRunner`（状态）；
+- 如需便携化隔离，可将 AppImage 交给 **AppImageDesk** 等外部工具管理——它们通过设置标准 `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_CACHE_HOME` / `XDG_STATE_HOME` 环境变量即可把所有数据收拢进指定目录。
 
 ### 第 2 步：导入压缩包或扫描游戏目录
 - 左侧进入 **「导入与扫描」**：
@@ -73,7 +70,7 @@ chmod +x ButterRunner_1.0.0_amd64.AppImage
 
 ### 第 6 步：备份与恢复存档及翻译记忆
 - 在游戏详情页的 **「存档与翻译记忆备份」** 卡片中，可查看自动发现的存档目录（也可手动补充）。
-- 点击 **「导出备份包」** 生成 `.brbackup.zip`（保存在便携目录的 `data/backups/` 下，不含 API Key 与游戏本体）。
+- 点击 **「导出备份包」** 生成 `.brbackup.zip`（保存在数据目录的 `backups/` 下，默认 `~/.local/share/ButterRunner/backups/`，不含 API Key 与游戏本体）。
 - 更换设备或回档时点击 **「从备份包恢复」**，先预览清单再确认；恢复前会自动保留一份 `pre-restore` 回滚备份，且不会覆盖你已锁定的词典译名。
 
 ---
@@ -86,8 +83,6 @@ chmod +x ButterRunner_1.0.0_amd64.AppImage
   使用 `GE-Proton` 时，底层调度器 `umu-launcher` 首次运行会自动准备开源的 Steam Linux Runtime 容器（只需一次，之后复用）。
 - **Wayland 下「鼠标点击穿透」没有生效？**
   不同桌面合成器对穿透的支持程度不同；若不支持，程序会给出温和提示并保留普通悬浮模式，不影响拖动与使用。
-- **从旧版默认目录升级到便携模式怎么办？**
-  如果便携库尚未创建且本机 `~/.local/share/butter-runner/butter.db` 存在旧数据，设置页会显示提醒并提供「打开旧目录」按钮；关闭软件后手动把需要的文件复制到当前便携目录的 `data/` 下即可（程序不会擅自搬动你的旧文件）。
 
 ---
 
@@ -103,7 +98,7 @@ chmod +x ButterRunner_1.0.0_amd64.AppImage
 ```bash
 npm install
 python3 scripts/validate-recipes.py   # 校验引擎配方库
-./scripts/dev-linux.sh                # 隔离开发模式（数据落 .devdata/ButterRunner/）
+./scripts/dev-linux.sh                # 开发调试（通过 XDG_*_HOME 隔离到 .devdata/）
 ./scripts/build-linux.sh              # 本地构建 AppImage 并生成 .sha256 校验文件
 ```
 
