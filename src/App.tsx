@@ -165,9 +165,11 @@ export default function App() {
       {/* Sidebar */}
       <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 bg-slate-950/90 p-4">
         <div className="flex items-center gap-2.5 px-2 pb-6 pt-1">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-butter-500 text-sm font-bold text-slate-950">
-            BR
-          </div>
+          <img
+            src="/app-icon.png"
+            alt="ButterRunner"
+            className="h-8 w-8 rounded-lg object-cover"
+          />
           <div>
             <div className="text-sm font-semibold tracking-wide text-slate-100">ButterRunner</div>
             <div className="text-[11px] text-slate-500">Linux 游戏启动器</div>

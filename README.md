@@ -111,15 +111,6 @@ HTTPS_PROXY=http://127.0.0.1:7897 HTTP_PROXY=http://127.0.0.1:7897 ./scripts/bui
 
 ---
 
-## 待补美术素材清单
-
-- `src-tauri/icons/`：当前为极简占位图标。正式图标（建议 `1024×1024` PNG）就绪后，可执行以下命令一键生成各尺寸图标：
-  ```bash
-  npx tauri icon /path/to/butter-runner-icon.png
-  ```
-
----
-
 ## 开源协议与合规声明
 
 - 主程序遵循 **GNU Affero General Public License v3.0（[LICENSE](./LICENSE)）**，反倒卖、商标与零版权资源声明见 [NOTICE](./NOTICE)，完整第三方依赖与按需下载组件许可清单见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
